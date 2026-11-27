@@ -111,7 +111,7 @@ impl Item {
     /// Find a field or an attached file the way `op` reads a reference:
     /// `field` or `section/field`, each part by id or by name. Fields come
     /// before files, and without a section a part outside any section wins.
-    fn find(&self, segments: &[&str]) -> Option<&Secret> {
+    pub(crate) fn find(&self, segments: &[&str]) -> Option<&Secret> {
         let (section, name) = match segments {
             [name] => (None, *name),
             [section, name] => (Some(*section), *name),

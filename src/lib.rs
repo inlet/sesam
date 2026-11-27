@@ -5,6 +5,7 @@
 pub mod cli;
 pub mod client;
 pub mod daemon;
+pub mod fetch;
 pub mod fsutil;
 pub mod handover;
 pub mod log;
