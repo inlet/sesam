@@ -20,6 +20,9 @@ if [ -n "${FAKE_OP_DIR:-}" ] && [ -e "$FAKE_OP_DIR/unauthorized" ]; then
 fi
 
 case "$1 $2" in
+  "--version ")
+    echo "2.41.1-standin"
+    ;;
   "vault list")
     echo '[]'
     ;;

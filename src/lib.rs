@@ -9,6 +9,7 @@ pub mod fetch;
 pub mod fsutil;
 pub mod handover;
 pub mod hook;
+pub mod install;
 pub mod log;
 pub mod manifest;
 pub mod notify;

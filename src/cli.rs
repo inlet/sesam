@@ -23,6 +23,8 @@ usage: sesam <command>
   check                     can the project in this directory use its secrets now?
   log [--project <name>] [--since <4h|90m>] [--refused]
                             what was asked, by whom and why
+  install                   put sesam in front of op and add the session hook (asks first)
+  uninstall                 take both out again
   --version";
 
 /// Run a `sesam` subcommand and return its exit code.
@@ -51,10 +53,29 @@ pub fn main(args: Vec<OsString>) -> i32 {
         Some("status") => status(),
         Some("check") => check(),
         Some("log") => show_log(parser),
+        Some("install") => install(),
+        Some("uninstall") => crate::install::uninstall(&home(), crate::inside_claude_code(), &mut Terminal),
         // Not for people: Claude Code runs this when a session starts.
         Some("hook") => hook(parser),
         other => usage_error(other),
     }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn install() -> i32 {
+    let home = home();
+    let opts = crate::install::InstallOpts {
+        exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sesam")),
+        inside_claude_code: crate::inside_claude_code(),
+        // An earlier install of sesam is not the real op.
+        real_op: handover::real_op_other_than(&home.join(".local/bin/sesam")),
+        path: std::env::var_os("PATH"),
+        home,
+    };
+    crate::install::install(&opts, &mut Terminal)
 }
 
 /// `sesam hook session-start`: the hook's JSON on stdin, text for the

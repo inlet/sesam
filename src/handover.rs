@@ -13,6 +13,17 @@ use std::process::{exit, Command};
 /// The real `op`: `SESAM_REAL_OP` when set, otherwise the first executable
 /// `op` on `PATH` that is not this program.
 pub fn real_op() -> Option<PathBuf> {
+    find(None)
+}
+
+/// As `real_op`, but also passing over an `op` that leads to `also_not`.
+/// `sesam install` uses this so that an already installed sesam, a copy of
+/// the program in another place, is not taken for the real `op`.
+pub fn real_op_other_than(also_not: &Path) -> Option<PathBuf> {
+    find(Some(also_not))
+}
+
+fn find(also_not: Option<&Path>) -> Option<PathBuf> {
     if let Some(explicit) = env::var_os("SESAM_REAL_OP") {
         if !explicit.is_empty() {
             return Some(PathBuf::from(explicit));
@@ -22,6 +33,7 @@ pub fn real_op() -> Option<PathBuf> {
     // sesam's own `op` is a link to this executable; resolving both sides
     // tells them apart from the real one whatever the link is called.
     let myself = env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    let also_not = also_not.and_then(|p| p.canonicalize().ok());
     let path = env::var_os("PATH")?;
     for dir in env::split_paths(&path) {
         let candidate = dir.join("op");
@@ -29,7 +41,7 @@ pub fn real_op() -> Option<PathBuf> {
             continue;
         }
         let resolved = candidate.canonicalize().ok();
-        if resolved.is_some() && resolved == myself {
+        if resolved.is_some() && (resolved == myself || resolved == also_not) {
             continue;
         }
         return Some(candidate);
