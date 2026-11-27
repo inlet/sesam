@@ -1,26 +1,66 @@
 //! The `sesam` command: what the owner (and `sesam check`, an agent) runs.
 
-use crate::daemon;
+use crate::client;
+use crate::daemon::{self, MAX_UNLOCK};
+use crate::handover;
+use crate::log::{self, Filter};
 use crate::paths::Paths;
+use crate::protocol::{Code, Request, Response};
+use crate::shim;
+use crate::timefmt;
+use crate::unlock::{self, Console, UnlockOpts};
+use lexopt::prelude::*;
 use std::ffi::OsString;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: sesam --version";
+pub const USAGE: &str = "\
+usage: sesam <command>
+
+  unlock [--for <4h|90m>]   approve what projects ask for and unlock it (at most 12h)
+  lock                      wipe everything that is unlocked, now
+  status                    locked or unlocked, until when, for which projects
+  check                     can the project in this directory use its secrets now?
+  log [--project <name>] [--since <4h|90m>] [--refused]
+                            what was asked, by whom and why
+  --version";
 
 /// Run a `sesam` subcommand and return its exit code.
 pub fn main(args: Vec<OsString>) -> i32 {
-    match args.first().and_then(|a| a.to_str()) {
-        Some("--version") | Some("-V") => {
-            println!("sesam {}", env!("CARGO_PKG_VERSION"));
-            0
-        }
-        // Not for people: `sesam unlock` starts the background process.
-        Some("daemon") => daemon::detach_and_run(&daemon_paths(&args[1..])),
-        _ => {
-            eprintln!("{USAGE}");
-            64
-        }
+    // Not for people: `sesam unlock` starts the background process.
+    if args.first().is_some_and(|arg| arg == "daemon") {
+        daemon::detach_and_run(&daemon_paths(&args[1..]));
     }
+
+    let mut parser = lexopt::Parser::from_args(args);
+    let command = match parser.next() {
+        Ok(Some(Value(command))) => command,
+        Ok(Some(Long("version") | Short('V'))) => {
+            println!("sesam {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Ok(Some(Long("help") | Short('h'))) => {
+            println!("{USAGE}");
+            return 0;
+        }
+        _ => return usage_error(None),
+    };
+    match command.to_str() {
+        Some("unlock") => unlock(parser),
+        Some("lock") => lock(),
+        Some("status") => status(),
+        Some("check") => check(),
+        Some("log") => show_log(parser),
+        other => usage_error(other),
+    }
+}
+
+fn usage_error(command: Option<&str>) -> i32 {
+    if let Some(command) = command {
+        eprintln!("sesam: unknown command '{command}'");
+    }
+    eprintln!("{USAGE}");
+    64
 }
 
 /// `--state-dir <dir> --config-dir <dir>`, falling back to the environment.
@@ -36,4 +76,161 @@ fn daemon_paths(args: &[OsString]) -> Paths {
         }
     }
     paths
+}
+
+/// The owner's own terminal.
+struct Terminal;
+
+impl Console for Terminal {
+    fn is_terminal(&self) -> bool {
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    }
+
+    fn say(&mut self, line: &str) {
+        if line.starts_with("sesam: ") {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    }
+
+    fn ask(&mut self, question: &str) -> bool {
+        print!("{question} ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        if std::io::stdin().read_line(&mut answer).is_err() {
+            return false;
+        }
+        matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    }
+}
+
+fn unlock(mut parser: lexopt::Parser) -> i32 {
+    let mut duration = MAX_UNLOCK;
+    loop {
+        match parser.next() {
+            Ok(Some(Long("for"))) => {
+                let given = parser.value().ok().and_then(|value| value.into_string().ok());
+                match given.as_deref().map(timefmt::parse_duration) {
+                    Some(Ok(parsed)) => duration = parsed,
+                    Some(Err(error)) => {
+                        eprintln!("sesam: --for: {error}");
+                        return 64;
+                    }
+                    None => return usage_error(None),
+                }
+            }
+            Ok(None) => break,
+            _ => return usage_error(None),
+        }
+    }
+
+    let opts = UnlockOpts {
+        duration,
+        inside_claude_code: crate::inside_claude_code(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+        exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sesam")),
+        real_op: handover::real_op(),
+    };
+    unlock::run(&Paths::from_env(), &opts, &mut Terminal)
+}
+
+fn lock() -> i32 {
+    let _ = client::request(&Paths::from_env(), &Request::Lock);
+    println!("Locked.");
+    0
+}
+
+fn entries(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "entry" } else { "entries" })
+}
+
+fn status() -> i32 {
+    match client::request(&Paths::from_env(), &Request::Status) {
+        Ok(Response::Status { expires_at, projects, .. }) if expires_at > log::now() => {
+            println!("Unlocked until {}", timefmt::clock(expires_at));
+            let width = projects.iter().map(|project| project.name.chars().count()).max().unwrap_or(0) + 2;
+            for project in projects {
+                println!("  {:<width$}{}", project.name, entries(project.entries));
+            }
+        }
+        _ => println!("Locked."),
+    }
+    0
+}
+
+/// For agents: are this project's secrets available right now? Asking needs
+/// no reason, because nothing is handed out.
+fn check() -> i32 {
+    let ctx = shim::Context::from_env();
+    let project = match ctx.project_here() {
+        Ok(project) => project,
+        Err(code) => return shim::refuse(code, None, None),
+    };
+    match client::request(&ctx.paths, &Request::Status) {
+        Ok(Response::Status { expires_at, projects, .. }) => {
+            if expires_at <= log::now() {
+                return shim::refuse(Code::Expired, None, None);
+            }
+            match projects.iter().find(|loaded| loaded.id == project.id).filter(|loaded| loaded.entries > 0) {
+                Some(loaded) => {
+                    println!(
+                        "sesam: available until {} ({} for {})",
+                        timefmt::clock(expires_at),
+                        entries(loaded.entries),
+                        project.name
+                    );
+                    0
+                }
+                None => {
+                    eprintln!("sesam: not_approved: nothing is approved for this project yet.");
+                    Code::NotApproved.exit_code()
+                }
+            }
+        }
+        Ok(_) => shim::refuse(Code::Internal, None, None),
+        Err(code) => shim::refuse(code, None, None),
+    }
+}
+
+fn show_log(mut parser: lexopt::Parser) -> i32 {
+    let mut filter = Filter::default();
+    loop {
+        match parser.next() {
+            Ok(Some(Long("refused"))) => filter.refused_only = true,
+            Ok(Some(Long("project"))) => match parser.value().ok().and_then(|value| value.into_string().ok()) {
+                Some(name) => filter.project = Some(name),
+                None => return usage_error(None),
+            },
+            Ok(Some(Long("since"))) => {
+                let given = parser.value().ok().and_then(|value| value.into_string().ok());
+                match given.as_deref().map(timefmt::parse_duration) {
+                    Some(Ok(period)) => filter.since = Some(log::now().saturating_sub(period.as_secs())),
+                    Some(Err(error)) => {
+                        eprintln!("sesam: --since: {error}");
+                        return 64;
+                    }
+                    None => return usage_error(None),
+                }
+            }
+            Ok(None) => break,
+            _ => return usage_error(None),
+        }
+    }
+
+    let events = log::read(&Paths::from_env());
+    for event in log::select(&events, &filter) {
+        let mut parts = vec![timefmt::date_clock(event.time), event.project.clone().unwrap_or_else(|| "-".to_string())];
+        parts.push(match &event.outcome {
+            Some(outcome) => format!("{}/{outcome}", event.event),
+            None => event.event.clone(),
+        });
+        parts.extend(event.kind.clone());
+        parts.extend(event.reference.clone());
+        if let Some(reason) = &event.reason {
+            parts.push(format!("\"{reason}\""));
+        }
+        println!("{}", parts.join("  "));
+    }
+    0
 }

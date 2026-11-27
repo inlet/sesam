@@ -16,6 +16,8 @@ pub mod protocol;
 pub mod reference;
 pub mod shim;
 pub mod store;
+pub mod timefmt;
+pub mod unlock;
 pub mod vault;
 
 /// True when this process was started by Claude Code: a Bash tool command, a

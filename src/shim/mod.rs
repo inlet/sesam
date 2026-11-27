@@ -63,6 +63,11 @@ impl Context {
         if self.origin == Origin::Shell && self.reason.is_none() {
             return Err(Code::NoReason);
         }
+        self.project_here()
+    }
+
+    /// The project of the current directory, when it has a manifest.
+    pub fn project_here(&self) -> Result<&Project, Code> {
         let Some(project) = &self.project else {
             return Err(Code::NoManifest);
         };

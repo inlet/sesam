@@ -1,0 +1,178 @@
+//! The `sesam` command as the owner and an agent run it.
+
+mod support;
+
+use sesam::log::{self, Event};
+use std::path::Path;
+use std::process::{Output, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
+use support::{fixture, stderr, stdout, Sandbox, HOUR};
+
+fn sesam(sb: &Sandbox, dir: &Path, inside_claude_code: bool, args: &[&str]) -> Output {
+    let mut cmd = sb.sesam();
+    cmd.current_dir(dir).args(args).stdin(Stdio::null());
+    if inside_claude_code {
+        cmd.env("CLAUDECODE", "1").env("CLAUDE_CODE_CHILD_SESSION", "1");
+    }
+    cmd.output().expect("run sesam")
+}
+
+fn is_clock(text: &str) -> bool {
+    text.len() == 5 && text.as_bytes()[2] == b':'
+}
+
+#[test]
+fn check_exit_codes_follow_the_state() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+
+    // Locked: nothing is running.
+    let locked = sesam(&sb, &project, true, &["check"]);
+    assert_eq!(locked.status.code(), Some(69));
+    assert!(stderr(&locked).starts_with("sesam: locked: "));
+    assert_eq!(stdout(&locked), "");
+
+    // Unlocked for another project only.
+    sb.load(HOUR, fixture("some-other-project"));
+    let not_loaded = sesam(&sb, &project, true, &["check"]);
+    assert_eq!(not_loaded.status.code(), Some(77));
+    assert_eq!(stderr(&not_loaded), "sesam: not_approved: nothing is approved for this project yet.\n");
+
+    // No manifest, and outside any project.
+    let bare = sb.git_project("bare");
+    assert_eq!(sesam(&sb, &bare, true, &["check"]).status.code(), Some(66));
+    assert_eq!(sesam(&sb, &sb.home, true, &["check"]).status.code(), Some(66));
+
+    // Unlocked for this project: no reason is needed to ask.
+    sb.load(HOUR, fixture(&sb.project_id(&project)));
+    let available = sesam(&sb, &project, true, &["check"]);
+    assert_eq!(available.status.code(), Some(0), "stderr: {}", stderr(&available));
+    let line = stdout(&available);
+    let time = line.strip_prefix("sesam: available until ").and_then(|rest| rest.strip_suffix(" (4 entries for bleep)\n"));
+    assert!(time.is_some_and(is_clock), "{line:?}");
+
+    // Expired.
+    sb.load(Duration::from_secs(1), fixture(&sb.project_id(&project)));
+    sleep(Duration::from_millis(1700));
+    let expired = sesam(&sb, &project, true, &["check"]);
+    assert_eq!(expired.status.code(), Some(75));
+    assert!(stderr(&expired).starts_with("sesam: expired: "));
+}
+
+#[test]
+fn status_lists_projects_and_expiry() {
+    let sb = Sandbox::new();
+
+    let locked = sesam(&sb, &sb.home, false, &["status"]);
+    assert_eq!(locked.status.code(), Some(0));
+    assert_eq!(stdout(&locked), "Locked.\n");
+
+    sb.load(HOUR, fixture("p1"));
+    let unlocked = sesam(&sb, &sb.home, false, &["status"]);
+    assert_eq!(unlocked.status.code(), Some(0));
+    let text = stdout(&unlocked);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].strip_prefix("Unlocked until ").is_some_and(is_clock), "{text}");
+    assert_eq!(lines[1..], ["  bleep  4 entries"]);
+}
+
+#[test]
+fn lock_is_harmless_when_nothing_is_unlocked() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+
+    let nothing = sesam(&sb, &project, false, &["lock"]);
+    assert_eq!(nothing.status.code(), Some(0));
+    assert_eq!(stdout(&nothing), "Locked.\n");
+
+    sb.load(HOUR, fixture(&sb.project_id(&project)));
+    assert_eq!(sesam(&sb, &project, true, &["check"]).status.code(), Some(0));
+    let locked = sesam(&sb, &project, false, &["lock"]);
+    assert_eq!(locked.status.code(), Some(0));
+    assert_eq!(stdout(&locked), "Locked.\n");
+    sleep(Duration::from_millis(300));
+    assert_eq!(sesam(&sb, &project, true, &["check"]).status.code(), Some(69));
+}
+
+#[test]
+fn log_filters_refusals() {
+    let sb = Sandbox::new();
+    let request = |time: u64, project: &str, outcome: &str, reason: &str| Event {
+        time,
+        event: "request".to_string(),
+        project: Some(project.to_string()),
+        kind: Some("read".to_string()),
+        reference: Some("op://Private/A/token".to_string()),
+        reason: Some(reason.to_string()),
+        outcome: Some(outcome.to_string()),
+        ..Event::default()
+    };
+    let now = log::now();
+    let paths = sb.paths();
+    log::append(&paths, &request(now - 7200, "bleep", "locked", "two hours ago"));
+    log::append(&paths, &request(now - 60, "bleep", "served", "run the tests"));
+    log::append(&paths, &request(now - 30, "other", "not_approved", "try it"));
+    log::append(&paths, &Event { time: now - 10, event: "unlock".to_string(), ..Event::default() });
+
+    let lines = |args: &[&str]| -> Vec<String> {
+        let out = sesam(&sb, &sb.home, false, args);
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+        stdout(&out).lines().map(str::to_string).collect()
+    };
+
+    let all = lines(&["log"]);
+    assert_eq!(all.len(), 4);
+    assert!(all[1].contains("bleep") && all[1].contains("request/served") && all[1].contains("read"));
+    assert!(all[1].contains("op://Private/A/token") && all[1].ends_with("\"run the tests\""), "{}", all[1]);
+    assert!(all[3].contains("unlock"));
+
+    let refused = lines(&["log", "--refused"]);
+    assert_eq!(refused.len(), 2);
+    assert!(refused[0].contains("request/locked") && refused[1].contains("request/not_approved"));
+
+    assert_eq!(lines(&["log", "--project", "other"]).len(), 1);
+    assert_eq!(lines(&["log", "--since", "1h"]).len(), 3);
+    assert_eq!(lines(&["log", "--project=bleep", "--since=1h", "--refused"]).len(), 0);
+}
+
+#[test]
+fn unlock_refuses_inside_claude_code_and_without_a_terminal() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+
+    let inside = sesam(&sb, &project, true, &["unlock"]);
+    assert_eq!(inside.status.code(), Some(64));
+    assert_eq!(stderr(&inside), "sesam: unlock must be run by the owner, outside Claude Code.\n");
+
+    // Outside Claude Code, but stdin is not a terminal here.
+    let no_terminal = sesam(&sb, &project, false, &["unlock"]);
+    assert_eq!(no_terminal.status.code(), Some(64));
+    assert_eq!(stderr(&no_terminal), "sesam: unlock needs an interactive terminal.\n");
+
+    let bad_duration = sesam(&sb, &project, false, &["unlock", "--for", "soon"]);
+    assert_eq!(bad_duration.status.code(), Some(64));
+    assert!(stderr(&bad_duration).starts_with("sesam: "), "{}", stderr(&bad_duration));
+
+    assert!(sb.stub_calls().is_empty(), "op was run: {:?}", sb.stub_calls());
+}
+
+#[test]
+fn usage_and_version() {
+    let sb = Sandbox::new();
+
+    let version = sesam(&sb, &sb.home, false, &["--version"]);
+    assert_eq!(stdout(&version), format!("sesam {}\n", env!("CARGO_PKG_VERSION")));
+
+    let help = sesam(&sb, &sb.home, false, &["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    for word in ["unlock", "lock", "status", "check", "log"] {
+        assert!(stdout(&help).contains(word), "usage misses {word}");
+    }
+
+    let nothing = sesam(&sb, &sb.home, false, &[]);
+    assert_eq!(nothing.status.code(), Some(64));
+    let unknown = sesam(&sb, &sb.home, false, &["frobnicate"]);
+    assert_eq!(unknown.status.code(), Some(64));
+    assert!(stderr(&unknown).contains("usage"), "{}", stderr(&unknown));
+}

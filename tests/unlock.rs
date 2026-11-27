@@ -1,0 +1,346 @@
+//! `sesam unlock`, run through the library with a scripted terminal, the
+//! stand-in for `op`, and a real background process.
+
+mod support;
+
+use sesam::log::{self, Event};
+use sesam::protocol::{Request, Response};
+use sesam::store::Store;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use support::{write_manifest, Sandbox, ScriptedConsole, APP_STORE_ENTRY, HOUR, TOKEN_REF};
+
+const ZONE_REF: &str = "op://Private/Cloudflare API/Zone/id";
+
+fn unlock_for(sb: &Sandbox, cwd: &Path, duration: Duration, answers: &[bool]) -> (i32, ScriptedConsole) {
+    let mut console = ScriptedConsole::answering(answers);
+    let code = sesam::unlock::run(&sb.paths(), &sb.unlock_opts(cwd, duration), &mut console);
+    (code, console)
+}
+
+fn unlock(sb: &Sandbox, cwd: &Path, answers: &[bool]) -> (i32, ScriptedConsole) {
+    unlock_for(sb, cwd, HOUR, answers)
+}
+
+/// A project named `name` asking for a token and a whole item.
+fn project(sb: &Sandbox, name: &str) -> PathBuf {
+    let root = sb.git_project(name);
+    write_manifest(&root, &[TOKEN_REF, APP_STORE_ENTRY]);
+    root
+}
+
+fn approved(sb: &Sandbox, root: &Path) -> Vec<String> {
+    Store::load(&sb.paths()).projects.get(&sb.project_id(root)).map(|p| p.approved.clone()).unwrap_or_default()
+}
+
+fn served(sb: &Sandbox, root: &Path, reference: &str) -> bool {
+    let request = Request::Resolve { project: sb.project_id(root), refs: vec![reference.to_string()] };
+    matches!(sb.request(&request), Ok(Response::Values { .. }))
+}
+
+fn status(sb: &Sandbox) -> (u64, u32) {
+    match sb.request(&Request::Status) {
+        Ok(Response::Status { expires_at, pid, .. }) => (expires_at, pid),
+        other => panic!("no status: {other:?}"),
+    }
+}
+
+fn is_unlocked_line(line: &str) -> bool {
+    let Some(time) = line.strip_prefix("Unlocked until ") else { return false };
+    time.len() == 5 && time.as_bytes()[2] == b':'
+}
+
+#[test]
+fn refuses_inside_claude_code_and_without_terminal_before_touching_op() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+
+    let mut inside = sb.unlock_opts(&root, HOUR);
+    inside.inside_claude_code = true;
+    let mut console = ScriptedConsole::answering(&[]);
+    assert_eq!(sesam::unlock::run(&sb.paths(), &inside, &mut console), 64);
+    assert_eq!(console.lines, ["sesam: unlock must be run by the owner, outside Claude Code."]);
+
+    let mut console = ScriptedConsole::answering(&[]);
+    console.terminal = false;
+    assert_eq!(sesam::unlock::run(&sb.paths(), &sb.unlock_opts(&root, HOUR), &mut console), 64);
+    assert_eq!(console.lines, ["sesam: unlock needs an interactive terminal."]);
+
+    assert!(sb.stub_calls().is_empty());
+    assert!(approved(&sb, &root).is_empty());
+}
+
+#[test]
+fn refuses_more_than_twelve_hours() {
+    let sb = Sandbox::new();
+    let root = project(&sb, "bleep");
+
+    let (code, console) = unlock_for(&sb, &root, Duration::from_secs(12 * 3600 + 1), &[]);
+    assert_eq!(code, 64);
+    assert_eq!(console.lines, ["sesam: at most 12h."]);
+    assert!(sb.stub_calls().is_empty());
+
+    sb.stub_usual_items();
+    let (code, _) = unlock_for(&sb, &root, Duration::from_secs(12 * 3600), &[true]);
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn first_unlock_in_a_project_asks_and_then_serves() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+
+    let (code, console) = unlock(&sb, &root, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(
+        console.lines[..4],
+        [
+            "bleep  2 secrets, 2 new:",
+            "  + op://Private/Cloudflare API/token",
+            "  + op://Private/App Store Connect (whole item)",
+            "  Approve? [y/n]",
+        ]
+    );
+    assert!(is_unlocked_line(console.lines.last().unwrap()), "{}", console.text());
+    assert_eq!(console.lines.len(), 5, "{}", console.text());
+
+    assert_eq!(approved(&sb, &root), [TOKEN_REF, APP_STORE_ENTRY]);
+    assert!(served(&sb, &root, TOKEN_REF));
+    assert!(served(&sb, &root, "op://Private/App Store Connect/AuthKey_ABC.p8"));
+    assert!(!served(&sb, &root, ZONE_REF));
+
+    let events = log::read(&sb.paths());
+    assert_eq!(events.iter().filter(|e| e.event == "approve").count(), 2);
+    assert_eq!(events.iter().filter(|e| e.event == "unlock").count(), 1);
+    assert!(events.iter().filter(|e| e.event == "approve").all(|e| e.project.as_deref() == Some("bleep")));
+}
+
+#[test]
+fn answering_no_keeps_new_entries_out() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+
+    let (code, console) = unlock(&sb, &root, &[false]);
+
+    assert_eq!(code, 0);
+    assert_eq!(console.lines.last().unwrap(), "Nothing to unlock.");
+    assert!(approved(&sb, &root).is_empty());
+    assert!(sb.stub_calls().is_empty(), "op was run although nothing is approved");
+}
+
+#[test]
+fn unchanged_project_is_not_asked() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    unlock(&sb, &root, &[true]);
+
+    // From another directory: the project is known by now.
+    let (code, console) = unlock(&sb, &sb.home, &[]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(console.lines[0], "bleep  2 secrets, unchanged");
+    assert!(console.questions.is_empty());
+    assert!(is_unlocked_line(&console.lines[1]));
+    assert!(served(&sb, &root, TOKEN_REF));
+}
+
+#[test]
+fn entry_added_in_a_worktree_is_offered() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    unlock(&sb, &root, &[true]);
+    let worktree = sb.worktree(&root, "feature");
+    write_manifest(&worktree, &[TOKEN_REF, APP_STORE_ENTRY, ZONE_REF]);
+
+    let (code, console) = unlock(&sb, &sb.home, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(
+        console.lines[..3],
+        ["bleep  3 secrets, 1 new:", "  + op://Private/Cloudflare API/Zone/id", "  Approve? [y/n]"]
+    );
+    assert_eq!(approved(&sb, &root), [TOKEN_REF, APP_STORE_ENTRY, ZONE_REF]);
+    assert!(served(&sb, &worktree, ZONE_REF));
+}
+
+#[test]
+fn removed_entry_is_dropped_and_shown() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    unlock(&sb, &root, &[true]);
+    write_manifest(&root, &[TOKEN_REF]);
+
+    let (code, console) = unlock(&sb, &root, &[]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(
+        console.lines[..2],
+        ["bleep  1 secret, 1 removed:", "  - op://Private/App Store Connect (no longer requested)"]
+    );
+    assert!(console.questions.is_empty());
+    assert_eq!(approved(&sb, &root), [TOKEN_REF]);
+    assert!(served(&sb, &root, TOKEN_REF));
+    assert!(!served(&sb, &root, "op://Private/App Store Connect/username"));
+}
+
+#[test]
+fn refused_request_reason_is_shown_with_the_new_entry() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    let refusal = |time: u64, reference: &str, reason: &str, project: &str| Event {
+        time,
+        event: "request".to_string(),
+        project: Some(project.to_string()),
+        reference: Some(reference.to_string()),
+        reason: Some(reason.to_string()),
+        outcome: Some("locked".to_string()),
+        ..Event::default()
+    };
+    let paths = sb.paths();
+    log::append(&paths, &refusal(10, "op://Private/App Store Connect/username", "an older try", "bleep"));
+    log::append(&paths, &refusal(20, "op://private/app store connect/AuthKey_ABC.p8", "TestFlight upload of build 42", "bleep"));
+    log::append(&paths, &refusal(30, "op://Private/App Store Connect/username", "another project", "other"));
+    log::append(&paths, &refusal(40, "op://Private/Cloudflare API/other", "a different field", "bleep"));
+
+    let (_, console) = unlock(&sb, &root, &[true]);
+
+    assert_eq!(
+        console.lines[..5],
+        [
+            "bleep  2 secrets, 2 new:",
+            "  + op://Private/Cloudflare API/token",
+            "  + op://Private/App Store Connect (whole item)",
+            "    asked by an agent: \"TestFlight upload of build 42\"",
+            "  Approve? [y/n]",
+        ]
+    );
+}
+
+#[test]
+fn malformed_manifest_in_one_checkout_does_not_stop_unlock() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let bravo = project(&sb, "bravo");
+    let alpha = sb.git_project("alpha");
+    std::fs::create_dir_all(alpha.join(".claude")).unwrap();
+    std::fs::write(alpha.join(".claude/vault.json"), "{nope").unwrap();
+    // alpha is known and had an entry approved before its manifest broke.
+    let mut store = Store::default();
+    store.remember(&sesam::project::locate(&alpha).unwrap());
+    store.projects.get_mut(&sb.project_id(&alpha)).unwrap().approved = vec![TOKEN_REF.to_string()];
+    store.save(&sb.paths()).unwrap();
+
+    let (code, console) = unlock(&sb, &bravo, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    let warning = console.lines.iter().find(|line| line.starts_with("  ! ")).expect("a warning line");
+    assert!(warning.contains("alpha") && warning.contains("not a valid manifest"), "{warning}");
+    assert!(served(&sb, &bravo, TOKEN_REF));
+    // A broken manifest is not a reason to forget what was approved.
+    assert_eq!(approved(&sb, &alpha), [TOKEN_REF]);
+    assert!(served(&sb, &alpha, TOKEN_REF));
+}
+
+#[test]
+fn otp_entry_is_reported_and_left_out() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = sb.git_project("bleep");
+    write_manifest(&root, &[TOKEN_REF, "op://Private/Bank/code?attribute=otp", "not a reference"]);
+
+    let (code, console) = unlock(&sb, &root, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(console.lines[0], "bleep  1 secret, 1 new:");
+    assert!(console
+        .lines
+        .contains(&"  ! op://Private/Bank/code?attribute=otp: one-time passwords cannot be kept".to_string()));
+    assert!(console.lines.iter().any(|line| line.starts_with("  ! not a reference: ")));
+    assert_eq!(approved(&sb, &root), [TOKEN_REF]);
+}
+
+#[test]
+fn unauthorized_keeps_what_was_loaded_before() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    unlock(&sb, &root, &[true]);
+    let (expiry_before, _) = status(&sb);
+
+    sb.deny_authorization();
+    let (code, console) = unlock_for(&sb, &root, Duration::from_secs(2 * 3600), &[]);
+
+    assert_eq!(code, 69);
+    assert_eq!(console.lines.last().unwrap(), "sesam: 1Password did not authorize: [ERROR] authorization denied");
+    assert!(served(&sb, &root, TOKEN_REF));
+    assert_eq!(status(&sb).0, expiry_before);
+}
+
+#[test]
+fn nothing_approved_means_op_is_not_run() {
+    let sb = Sandbox::new();
+
+    let (code, console) = unlock(&sb, &sb.home, &[]);
+
+    assert_eq!(code, 0);
+    assert_eq!(console.lines, ["Nothing to unlock."]);
+    assert!(sb.stub_calls().is_empty());
+    assert!(!sb.paths().socket().exists());
+}
+
+#[test]
+fn unlocking_again_restarts_the_clock_without_a_second_process() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+
+    unlock(&sb, &root, &[true]);
+    let (first_expiry, first_pid) = status(&sb);
+    let (code, _) = unlock_for(&sb, &root, Duration::from_secs(2 * 3600), &[]);
+    let (second_expiry, second_pid) = status(&sb);
+
+    assert_eq!(code, 0);
+    assert_eq!(second_pid, first_pid);
+    assert!(second_expiry >= first_expiry + 3500, "{first_expiry} -> {second_expiry}");
+}
+
+#[test]
+fn an_unreadable_entry_is_reported_and_the_rest_is_unlocked() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = sb.git_project("bleep");
+    write_manifest(&root, &[TOKEN_REF, "op://Private/Renamed item/key"]);
+
+    let (code, console) = unlock(&sb, &root, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    let problem = console.lines.iter().find(|line| line.starts_with("  ! op://Private/Renamed item/key could not be read: "));
+    assert!(problem.is_some(), "{}", console.text());
+    assert!(is_unlocked_line(console.lines.last().unwrap()));
+    assert!(served(&sb, &root, TOKEN_REF));
+}
+
+#[test]
+fn a_project_whose_folder_is_gone_is_skipped() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    unlock(&sb, &root, &[true]);
+    let gone = project(&sb, "gone");
+    unlock(&sb, &gone, &[true]);
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let (code, console) = unlock(&sb, &root, &[]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(console.lines[..2], ["bleep  2 secrets, unchanged", "gone   missing, skipped"]);
+    assert!(served(&sb, &root, TOKEN_REF));
+}

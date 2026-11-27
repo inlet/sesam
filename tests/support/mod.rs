@@ -227,6 +227,107 @@ pub fn secret(text: &str) -> Secret {
     Secret::new(text.as_bytes().to_vec())
 }
 
+/// What the stand-in answers for `op item get "Cloudflare API"`.
+pub const ITEM_CLOUDFLARE: &str = r#"{
+  "id": "itm1", "title": "Cloudflare API", "vault": {"id": "vlt1", "name": "Private"},
+  "fields": [
+    {"id": "credential", "type": "CONCEALED", "label": "token", "value": "tok-123"},
+    {"id": "f-zone", "section": {"id": "sec1", "label": "Zone"}, "type": "STRING", "label": "id", "value": "zone-9"}
+  ]
+}"#;
+
+/// What the stand-in answers for `op item get "App Store Connect"`.
+pub const ITEM_APP_STORE: &str = r#"{
+  "id": "itm2", "title": "App Store Connect", "vault": {"id": "vlt1", "name": "Private"},
+  "fields": [
+    {"id": "username", "type": "STRING", "label": "username", "value": "patrick"},
+    {"id": "f-kid", "section": {"id": "sec1", "label": "API"}, "type": "STRING", "label": "Key ID", "value": "KID42"}
+  ],
+  "files": [{"id": "file1", "name": "AuthKey_ABC.p8", "size": 32}]
+}"#;
+
+pub const APP_STORE_ENTRY: &str = "op://Private/App Store Connect";
+
+impl Sandbox {
+    /// Make the stand-in answer `op item get <spelling>` with this JSON.
+    pub fn stub_item(&self, spelling: &str, json: &str) {
+        fs::create_dir_all(self.fake.join("items")).expect("items dir");
+        fs::write(self.fake.join("items").join(format!("{spelling}.json")), json).expect("item fixture");
+    }
+
+    /// Make the stand-in answer `op read --no-newline <reference>`.
+    pub fn stub_read(&self, reference: &str, content: &[u8]) {
+        fs::create_dir_all(self.fake.join("reads")).expect("reads dir");
+        let name: String = reference
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+            .collect();
+        fs::write(self.fake.join("reads").join(name), content).expect("read fixture");
+    }
+
+    /// The two items most unlock tests ask for, with the attached file.
+    pub fn stub_usual_items(&self) {
+        self.stub_item("Cloudflare API", ITEM_CLOUDFLARE);
+        self.stub_item("App Store Connect", ITEM_APP_STORE);
+        self.stub_read("op://vlt1/itm2/AuthKey_ABC.p8", KEY_FILE_VALUE.as_bytes());
+    }
+
+    /// As the stand-in would be after the owner dismissed 1Password's dialog.
+    pub fn deny_authorization(&self) {
+        fs::write(self.fake.join("unauthorized"), "").expect("unauthorized marker");
+    }
+
+    /// How a test runs `sesam unlock` through the library.
+    pub fn unlock_opts(&self, cwd: &std::path::Path, duration: Duration) -> sesam::unlock::UnlockOpts {
+        sesam::unlock::UnlockOpts {
+            duration,
+            inside_claude_code: false,
+            cwd: cwd.to_path_buf(),
+            exe: PathBuf::from(SESAM_BIN),
+            real_op: Some(self.realbin.join("op")),
+        }
+    }
+}
+
+/// A terminal that answers from a script and remembers what was said.
+pub struct ScriptedConsole {
+    pub terminal: bool,
+    pub answers: std::collections::VecDeque<bool>,
+    pub lines: Vec<String>,
+    pub questions: Vec<String>,
+}
+
+impl ScriptedConsole {
+    pub fn answering(answers: &[bool]) -> ScriptedConsole {
+        ScriptedConsole {
+            terminal: true,
+            answers: answers.iter().copied().collect(),
+            lines: Vec::new(),
+            questions: Vec::new(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.lines.join("\n")
+    }
+}
+
+impl sesam::unlock::Console for ScriptedConsole {
+    fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
+    fn say(&mut self, line: &str) {
+        self.lines.push(line.to_string());
+    }
+
+    fn ask(&mut self, question: &str) -> bool {
+        self.questions.push(question.to_string());
+        self.lines.push(question.to_string());
+        self.answers.pop_front().expect("an unexpected question was asked")
+    }
+}
+
 pub const HOUR: Duration = Duration::from_secs(3600);
 pub const TOKEN_REF: &str = "op://Private/Cloudflare API/token";
 pub const TOKEN_VALUE: &str = "tok-123";
