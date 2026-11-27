@@ -1,0 +1,233 @@
+//! `op` inside Claude Code. The real `op` is never run from here: a call is
+//! answered from the background process or refused at once.
+
+pub mod item;
+pub mod read;
+
+use crate::client;
+use crate::log::{self, Event};
+use crate::manifest::MANIFEST_PATH;
+use crate::paths::Paths;
+use crate::project::{self, Project};
+use crate::protocol::{Code, Request, Response};
+use crate::vault::Secret;
+use std::env;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// Logged as the reason when Claude Code itself started the program (an MCP
+/// server) and nobody could give one.
+pub const STARTED_BY_CLAUDE: &str = "(started by Claude Code)";
+
+/// Who is asking. An agent's shell command must say why; a program that
+/// Claude Code starts itself has nobody to say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Shell,
+    Claude,
+}
+
+/// Everything a request needs to know about where it comes from.
+pub struct Context {
+    pub paths: Paths,
+    pub cwd: PathBuf,
+    pub project: Option<Project>,
+    pub reason: Option<String>,
+    pub session: Option<String>,
+    pub origin: Origin,
+}
+
+impl Context {
+    pub fn from_env() -> Context {
+        let text = |name: &str| env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        // Claude Code marks commands run by its Bash tool and hooks; an MCP
+        // server it starts itself does not carry the mark.
+        let from_shell = env::var_os("CLAUDE_CODE_CHILD_SESSION").is_some_and(|v| !v.is_empty());
+        Context {
+            paths: Paths::from_env(),
+            project: project::locate(&cwd),
+            cwd,
+            reason: text("SESAM_REASON"),
+            session: text("SESAM_SESSION"),
+            origin: if from_shell { Origin::Shell } else { Origin::Claude },
+        }
+    }
+
+    /// The project this request may be answered for, or why not. Checked
+    /// before the background process is asked anything.
+    pub fn ready(&self) -> Result<&Project, Code> {
+        if self.origin == Origin::Shell && self.reason.is_none() {
+            return Err(Code::NoReason);
+        }
+        let Some(project) = &self.project else {
+            return Err(Code::NoManifest);
+        };
+        if !self.has_manifest(project) {
+            return Err(Code::NoManifest);
+        }
+        Ok(project)
+    }
+
+    /// A manifest in the main checkout or in the checkout this request
+    /// comes from.
+    fn has_manifest(&self, project: &Project) -> bool {
+        if project.root.join(MANIFEST_PATH).is_file() {
+            return true;
+        }
+        for dir in self.cwd.ancestors() {
+            if dir.join(MANIFEST_PATH).is_file() {
+                return true;
+            }
+            // The top of this checkout: do not look further up.
+            if dir.join(".git").exists() {
+                break;
+            }
+        }
+        false
+    }
+
+    /// Write one request to the log. Never a value.
+    pub fn record(&self, kind: &str, reference: &str, outcome: &str) {
+        let reason = match (&self.reason, self.origin) {
+            (Some(reason), _) => Some(reason.clone()),
+            (None, Origin::Claude) => Some(STARTED_BY_CLAUDE.to_string()),
+            (None, Origin::Shell) => None,
+        };
+        log::append(
+            &self.paths,
+            &Event {
+                time: log::now(),
+                event: "request".to_string(),
+                project: self.project.as_ref().map(|project| project.name.clone()),
+                cwd: Some(self.cwd.to_string_lossy().into_owned()),
+                session: self.session.clone(),
+                kind: Some(kind.to_string()),
+                reference: Some(reference.to_string()),
+                reason,
+                outcome: Some(outcome.to_string()),
+                processes: log::ancestry(8),
+            },
+        );
+    }
+}
+
+/// The values for these references, all or nothing. On refusal: the code
+/// and, when one reference caused it, that reference. Every reference is
+/// logged with what happened to it.
+pub fn resolve(ctx: &Context, kind: &str, refs: &[String]) -> Result<Vec<Secret>, (Code, Option<String>)> {
+    let refuse_all = |code: Code| {
+        for reference in refs {
+            ctx.record(kind, reference, code.as_str());
+        }
+        Err((code, None))
+    };
+
+    let project = match ctx.ready() {
+        Ok(project) => project,
+        Err(code) => return refuse_all(code),
+    };
+    let request = Request::Resolve { project: project.id.clone(), refs: refs.to_vec() };
+    match client::request(&ctx.paths, &request) {
+        Ok(Response::Values { values }) if values.len() == refs.len() => {
+            for reference in refs {
+                ctx.record(kind, reference, "served");
+            }
+            Ok(values)
+        }
+        Ok(Response::Refused { code, reference: Some(reference) }) => {
+            ctx.record(kind, &reference, code.as_str());
+            Err((code, Some(reference)))
+        }
+        Ok(Response::Refused { code, reference: None }) => refuse_all(code),
+        Ok(_) => refuse_all(Code::Internal),
+        Err(code) => refuse_all(code),
+    }
+}
+
+/// Say on stderr why a call is refused, in one stable line that starts with
+/// `sesam: <code>:`, and return the exit code for it.
+pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 {
+    let reference = reference.unwrap_or("that reference");
+    let text = match code {
+        Code::Locked => {
+            "no secrets are unlocked. Do not wait or retry; the owner must run 'sesam unlock'.".to_string()
+        }
+        Code::Expired => {
+            "the unlock has ended. Do not wait or retry; the owner must run 'sesam unlock'.".to_string()
+        }
+        Code::NotApproved => format!(
+            "{reference} is not approved for this project. Add it to .claude/vault.json; \
+             the owner approves it at the next 'sesam unlock'."
+        ),
+        Code::NotFound => format!("{reference} does not exist in the approved item."),
+        Code::NoManifest => {
+            "this project has no .claude/vault.json, so no secrets are available here.".to_string()
+        }
+        Code::NoReason => "say why you need this: SESAM_REASON=\"...\" <command>".to_string(),
+        Code::Unsupported => {
+            let words = detail.filter(|words| !words.is_empty()).map(|words| format!(" {words}")).unwrap_or_default();
+            format!(
+                "'op{words}' is not available inside Claude Code. \
+                 Available: read, run, inject, item get --format json."
+            )
+        }
+        Code::Internal => detail.unwrap_or("something went wrong").to_string(),
+    };
+    eprintln!("sesam: {}: {text}", code.as_str());
+    code.exit_code()
+}
+
+/// Refuse a command, or a form of a command, that sesam does not answer.
+pub fn unsupported(words: &str) -> i32 {
+    refuse(Code::Unsupported, None, Some(words))
+}
+
+/// Answer an `op` call made inside Claude Code and return the exit code.
+pub fn main(args: Vec<OsString>) -> i32 {
+    let args = without_global_flags(args);
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("--version") | Some("-v") => {
+            println!("sesam {} (answering for op inside Claude Code)", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        Some("read") => read::read(&Context::from_env(), &args[1..]),
+        Some("item") => item::item(&Context::from_env(), &args[1..]),
+        _ => unsupported(&command_words(&args)),
+    }
+}
+
+/// `--account <x>` and `--no-color` may appear anywhere before `--`. The
+/// first version works with one account, so the flag is accepted and ignored.
+fn without_global_flags(args: Vec<OsString>) -> Vec<OsString> {
+    let mut kept = Vec::with_capacity(args.len());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--") => {
+                kept.push(arg);
+                kept.extend(args);
+                break;
+            }
+            Some("--account") => {
+                args.next();
+            }
+            Some("--no-color") => {}
+            Some(text) if text.starts_with("--account=") => {}
+            _ => kept.push(arg),
+        }
+    }
+    kept
+}
+
+/// The command as the caller typed it, for the refusal message: at most two
+/// leading plain words. Later arguments are never echoed; they may hold a
+/// value.
+fn command_words(args: &[OsString]) -> String {
+    args.iter()
+        .map_while(|arg| arg.to_str())
+        .take_while(|arg| !arg.is_empty() && arg.chars().all(|c| c.is_ascii_lowercase() || c == '-') && !arg.starts_with('-'))
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+}

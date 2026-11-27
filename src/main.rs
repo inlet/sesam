@@ -17,10 +17,8 @@ fn main() {
         if !sesam::inside_claude_code() {
             sesam::handover::hand_over(args);
         }
-        // Inside Claude Code the real `op` is never run. The commands sesam
-        // answers itself arrive in a later step.
-        eprintln!("sesam: unsupported");
-        exit(64);
+        // Inside Claude Code the real `op` is never run: sesam answers.
+        exit(sesam::shim::main(args));
     }
 
     exit(sesam::cli::main(args));

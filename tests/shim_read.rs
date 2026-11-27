@@ -1,0 +1,280 @@
+//! `op read` and `op item get` inside Claude Code: answered from memory,
+//! refused at once when that is not possible, and never by the real `op`.
+
+mod support;
+
+use sesam::log;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Output;
+use std::thread::sleep;
+use std::time::Duration;
+use support::{fixture, stderr, stdout, Sandbox, BLOB_REF, BLOB_VALUE, TOKEN_REF};
+
+const AVAILABLE: &str = "Available: read, run, inject, item get --format json.";
+
+/// Run `op <args>` inside Claude Code, as an agent's shell command, in `dir`.
+fn op(sb: &Sandbox, dir: &std::path::Path, reason: Option<&str>, args: &[&str]) -> Output {
+    let mut cmd = sb.op_inside();
+    cmd.current_dir(dir).args(args);
+    if let Some(reason) = reason {
+        cmd.env("SESAM_REASON", reason);
+    }
+    cmd.output().expect("run op")
+}
+
+#[test]
+fn read_prints_the_value_and_a_newline() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    let out = op(&sb, &project, Some("run the tests"), &["read", TOKEN_REF]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "tok-123\n");
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn value_with_trailing_newline_is_served_byte_for_byte() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    let exact = op(&sb, &project, Some("check bytes"), &["read", "-n", BLOB_REF]);
+    assert_eq!(exact.stdout, BLOB_VALUE);
+    let long_flag = op(&sb, &project, Some("check bytes"), &["read", "--no-newline", BLOB_REF]);
+    assert_eq!(long_flag.stdout, BLOB_VALUE);
+
+    let with_newline = op(&sb, &project, Some("check bytes"), &["read", BLOB_REF]);
+    assert_eq!(with_newline.stdout, [BLOB_VALUE, b"\n"].concat());
+}
+
+#[test]
+fn out_file_gets_the_value_with_private_mode() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let target = sb.home.join("token.txt");
+
+    let out = op(&sb, &project, Some("write it"), &["read", "--out-file", target.to_str().unwrap(), TOKEN_REF]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "tok-123");
+    assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn read_from_a_worktree_of_the_project_works() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let worktree = sb.worktree(&project, "feature");
+    fs::create_dir_all(worktree.join("deep/inside")).unwrap();
+
+    let out = op(&sb, &worktree.join("deep/inside"), Some("from a worktree"), &["read", TOKEN_REF]);
+    assert_eq!(stdout(&out), "tok-123\n", "stderr: {}", stderr(&out));
+}
+
+#[test]
+fn shell_call_without_reason_exits_65() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    let out = op(&sb, &project, None, &["read", TOKEN_REF]);
+    assert_eq!(out.status.code(), Some(65));
+    assert_eq!(stdout(&out), "");
+    assert_eq!(stderr(&out), "sesam: no_reason: say why you need this: SESAM_REASON=\"...\" <command>\n");
+
+    let empty = op(&sb, &project, Some("  "), &["read", TOKEN_REF]);
+    assert_eq!(empty.status.code(), Some(65));
+}
+
+#[test]
+fn call_started_by_claude_code_needs_no_reason() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    // Claude Code starts an MCP server itself: no CLAUDE_CODE_CHILD_SESSION.
+    let mut cmd = sb.op_inside();
+    cmd.current_dir(&project).env_remove("CLAUDE_CODE_CHILD_SESSION").args(["read", TOKEN_REF]);
+    let out = cmd.output().unwrap();
+
+    assert_eq!(stdout(&out), "tok-123\n", "stderr: {}", stderr(&out));
+    let events = log::read(&sb.paths());
+    let request = events.iter().find(|e| e.event == "request").expect("a logged request");
+    assert_eq!(request.reason.as_deref(), Some("(started by Claude Code)"));
+    assert_eq!(request.outcome.as_deref(), Some("served"));
+}
+
+#[test]
+fn locked_exits_69_and_expired_exits_75() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+
+    let locked = op(&sb, &project, Some("try"), &["read", TOKEN_REF]);
+    assert_eq!(locked.status.code(), Some(69));
+    assert_eq!(
+        stderr(&locked),
+        "sesam: locked: no secrets are unlocked. Do not wait or retry; the owner must run 'sesam unlock'.\n"
+    );
+
+    sb.load(Duration::from_secs(1), fixture(&sb.project_id(&project)));
+    sleep(Duration::from_millis(1700));
+    let expired = op(&sb, &project, Some("try"), &["read", TOKEN_REF]);
+    assert_eq!(expired.status.code(), Some(75));
+    assert_eq!(
+        stderr(&expired),
+        "sesam: expired: the unlock has ended. Do not wait or retry; the owner must run 'sesam unlock'.\n"
+    );
+    assert_eq!(stdout(&expired), "");
+}
+
+#[test]
+fn unapproved_reference_exits_77_and_is_logged_with_its_reason() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let other = "op://Private/Cloudflare API/other";
+
+    let out = op(&sb, &project, Some("need the other one"), &["read", other]);
+    assert_eq!(out.status.code(), Some(77));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "sesam: not_approved: {other} is not approved for this project. Add it to .claude/vault.json; \
+             the owner approves it at the next 'sesam unlock'.\n"
+        )
+    );
+
+    let events = log::read(&sb.paths());
+    let refused = events.iter().find(|e| e.outcome.as_deref() == Some("not_approved")).expect("logged");
+    assert_eq!(refused.event, "request");
+    assert_eq!(refused.project.as_deref(), Some("bleep"));
+    assert_eq!(refused.kind.as_deref(), Some("read"));
+    assert_eq!(refused.reference.as_deref(), Some(other));
+    assert_eq!(refused.reason.as_deref(), Some("need the other one"));
+    assert!(!refused.processes.is_empty());
+
+    let missing = op(&sb, &project, Some("typo"), &["read", "op://Private/App Store Connect/nope"]);
+    assert_eq!(missing.status.code(), Some(67));
+    assert_eq!(
+        stderr(&missing),
+        "sesam: not_found: op://Private/App Store Connect/nope does not exist in the approved item.\n"
+    );
+}
+
+#[test]
+fn project_without_manifest_exits_66() {
+    let sb = Sandbox::new();
+    let _loaded = sb.loaded_project("bleep");
+    let bare = sb.git_project("no-manifest");
+
+    let out = op(&sb, &bare, Some("try"), &["read", TOKEN_REF]);
+    assert_eq!(out.status.code(), Some(66));
+    assert_eq!(
+        stderr(&out),
+        "sesam: no_manifest: this project has no .claude/vault.json, so no secrets are available here.\n"
+    );
+}
+
+#[test]
+fn directory_outside_any_project_exits_66() {
+    let sb = Sandbox::new();
+    let _loaded = sb.loaded_project("bleep");
+
+    let out = op(&sb, &sb.home, Some("try"), &["read", TOKEN_REF]);
+    assert_eq!(out.status.code(), Some(66));
+}
+
+#[test]
+fn item_get_prints_id_and_vault_only() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let expected: serde_json::Value = serde_json::json!({
+        "id": "itm2", "title": "App Store Connect", "vault": { "id": "vlt1", "name": "Private" }
+    });
+
+    let by_title = op(&sb, &project, Some("build a reference"), &["item", "get", "App Store Connect", "--format", "json"]);
+    assert_eq!(by_title.status.code(), Some(0), "stderr: {}", stderr(&by_title));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&stdout(&by_title)).unwrap(), expected);
+
+    let by_id = op(&sb, &project, Some("build a reference"), &["item", "get", "itm2", "--vault", "Private", "--format=json"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&stdout(&by_id)).unwrap(), expected);
+
+    let unknown = op(&sb, &project, Some("build a reference"), &["item", "get", "Nope", "--format", "json"]);
+    assert_eq!(unknown.status.code(), Some(77));
+
+    let no_reason = op(&sb, &project, None, &["item", "get", "itm2", "--format", "json"]);
+    assert_eq!(no_reason.status.code(), Some(65));
+}
+
+#[test]
+fn other_commands_exit_64_and_name_what_is_available() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    for args in [
+        &["whoami"][..],
+        &["item", "list"],
+        &["item", "get", "itm2"],
+        &["item", "get", "itm2", "--format", "json", "--reveal"],
+        &["read"],
+        &["read", TOKEN_REF, "--file-mode", "0644"],
+        &["signin"],
+        &[],
+    ] {
+        let out = op(&sb, &project, Some("try"), args);
+        assert_eq!(out.status.code(), Some(64), "args {args:?}");
+        assert!(stderr(&out).starts_with("sesam: unsupported: 'op"), "args {args:?}: {}", stderr(&out));
+        assert!(stderr(&out).trim_end().ends_with(AVAILABLE), "args {args:?}: {}", stderr(&out));
+        assert_eq!(stdout(&out), "");
+    }
+
+    let whoami = op(&sb, &project, Some("try"), &["whoami"]);
+    assert_eq!(
+        stderr(&whoami),
+        format!("sesam: unsupported: 'op whoami' is not available inside Claude Code. {AVAILABLE}\n")
+    );
+    // Arguments are never echoed back: they could hold a value.
+    let edit = op(&sb, &project, Some("try"), &["item", "edit", "itm2", "password=hunter2"]);
+    assert!(!stderr(&edit).contains("hunter2"));
+    assert!(stderr(&edit).contains("'op item edit'"));
+
+    let version = op(&sb, &project, None, &["--version"]);
+    assert_eq!(version.status.code(), Some(0));
+    assert!(stdout(&version).ends_with("(answering for op inside Claude Code)\n"));
+}
+
+#[test]
+fn nothing_here_ever_runs_the_real_op() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    op(&sb, &project, Some("served"), &["read", TOKEN_REF]);
+    op(&sb, &project, Some("refused"), &["read", "op://Private/Unknown/x"]);
+    op(&sb, &project, None, &["read", TOKEN_REF]);
+    op(&sb, &project, Some("unsupported"), &["vault", "list"]);
+    op(&sb, &project, Some("item"), &["item", "get", "itm2", "--format", "json"]);
+    op(&sb, &sb.home, Some("no project"), &["read", TOKEN_REF]);
+
+    assert!(sb.stub_calls().is_empty(), "the real op was run: {:?}", sb.stub_calls());
+}
+
+#[test]
+fn a_served_request_is_logged_without_the_value() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    let mut cmd = sb.op_inside();
+    cmd.current_dir(&project)
+        .env("SESAM_REASON", "run the tests")
+        .env("SESAM_SESSION", "abc-123")
+        .args(["read", TOKEN_REF]);
+    assert!(cmd.output().unwrap().status.success());
+
+    let text = fs::read_to_string(sb.paths().log_file()).unwrap();
+    assert!(!text.contains("tok-123"), "the value is in the log");
+    let events = log::read(&sb.paths());
+    let served = events.iter().find(|e| e.outcome.as_deref() == Some("served")).expect("logged");
+    assert_eq!(served.reference.as_deref(), Some(TOKEN_REF));
+    assert_eq!(served.reason.as_deref(), Some("run the tests"));
+    assert_eq!(served.session.as_deref(), Some("abc-123"));
+    assert_eq!(served.cwd.as_deref(), project.to_str());
+    assert!(served.time > 0);
+}

@@ -167,6 +167,32 @@ impl Sandbox {
         path
     }
 
+    /// The binary called as `op` by an agent's shell command inside Claude Code.
+    pub fn op_inside(&self) -> Command {
+        let mut cmd = self.op();
+        cmd.env("CLAUDECODE", "1").env("CLAUDE_CODE_CHILD_SESSION", "1");
+        cmd
+    }
+
+    /// The id sesam gives the project that `dir` belongs to.
+    pub fn project_id(&self, dir: &std::path::Path) -> String {
+        sesam::project::locate(dir).expect("a project").id
+    }
+
+    /// A git project whose manifest asks for the fixture's entries.
+    pub fn project_with_manifest(&self, name: &str) -> PathBuf {
+        let root = self.git_project(name);
+        write_manifest(&root, &[TOKEN_REF, BLOB_REF, "op://Private/App Store Connect"]);
+        root
+    }
+
+    /// A git project with a manifest, unlocked for an hour with the fixture.
+    pub fn loaded_project(&self, name: &str) -> PathBuf {
+        let root = self.project_with_manifest(name);
+        self.load(HOUR, fixture(&self.project_id(&root)));
+        root
+    }
+
     /// Where this sandbox's sesam keeps its files.
     pub fn paths(&self) -> Paths {
         Paths::under(&self.sesam_home)
@@ -201,6 +227,7 @@ pub fn secret(text: &str) -> Secret {
     Secret::new(text.as_bytes().to_vec())
 }
 
+pub const HOUR: Duration = Duration::from_secs(3600);
 pub const TOKEN_REF: &str = "op://Private/Cloudflare API/token";
 pub const TOKEN_VALUE: &str = "tok-123";
 pub const BLOB_REF: &str = "op://Private/Cloudflare API/blob";

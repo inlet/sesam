@@ -13,6 +13,7 @@ pub mod paths;
 pub mod project;
 pub mod protocol;
 pub mod reference;
+pub mod shim;
 pub mod store;
 pub mod vault;
 
