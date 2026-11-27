@@ -3,11 +3,13 @@
 //! opens a 1Password dialog. See docs/superpowers/specs for the design.
 
 pub mod cli;
+pub mod fsutil;
 pub mod handover;
 pub mod manifest;
 pub mod paths;
 pub mod project;
 pub mod reference;
+pub mod store;
 
 /// True when this process was started by Claude Code: a Bash tool command, a
 /// hook, or an MCP server. Claude Code sets `CLAUDECODE=1` on all of them.
