@@ -5,6 +5,7 @@
 pub mod cli;
 pub mod fsutil;
 pub mod handover;
+pub mod log;
 pub mod manifest;
 pub mod paths;
 pub mod project;
