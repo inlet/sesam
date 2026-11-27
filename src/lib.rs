@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod fetch;
 pub mod fsutil;
 pub mod handover;
+pub mod hook;
 pub mod log;
 pub mod manifest;
 pub mod paths;

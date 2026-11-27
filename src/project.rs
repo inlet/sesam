@@ -37,6 +37,15 @@ pub fn locate(cwd: &Path) -> Option<Project> {
     Some(Project { id: root.to_str()?.to_string(), name: name_of(&root), root })
 }
 
+/// The top directory of the checkout that `cwd` is in: the main checkout or
+/// a linked worktree. Outside git, the directory that holds the manifest.
+pub fn checkout_top(cwd: &Path) -> Option<PathBuf> {
+    let cwd = cwd.canonicalize().ok()?;
+    cwd.ancestors()
+        .find(|dir| dir.join(".git").exists() || dir.join(MANIFEST_PATH).is_file())
+        .map(Path::to_path_buf)
+}
+
 fn name_of(root: &Path) -> String {
     root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "/".to_string())
 }

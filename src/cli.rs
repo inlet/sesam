@@ -51,8 +51,26 @@ pub fn main(args: Vec<OsString>) -> i32 {
         Some("status") => status(),
         Some("check") => check(),
         Some("log") => show_log(parser),
+        // Not for people: Claude Code runs this when a session starts.
+        Some("hook") => hook(parser),
         other => usage_error(other),
     }
+}
+
+/// `sesam hook session-start`: the hook's JSON on stdin, text for the
+/// session on stdout. Always exits 0: a hook must never disturb a session.
+fn hook(mut parser: lexopt::Parser) -> i32 {
+    let is_session_start = matches!(parser.next(), Ok(Some(Value(name))) if name == "session-start");
+    if is_session_start {
+        let mut input = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input);
+        let env_file = std::env::var_os("CLAUDE_ENV_FILE").filter(|file| !file.is_empty()).map(PathBuf::from);
+        let text = crate::hook::session_start(&Paths::from_env(), &input, env_file.as_deref());
+        if !text.is_empty() {
+            println!("{text}");
+        }
+    }
+    0
 }
 
 fn usage_error(command: Option<&str>) -> i32 {
