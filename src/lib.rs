@@ -3,12 +3,15 @@
 //! opens a 1Password dialog. See docs/superpowers/specs for the design.
 
 pub mod cli;
+pub mod client;
+pub mod daemon;
 pub mod fsutil;
 pub mod handover;
 pub mod log;
 pub mod manifest;
 pub mod paths;
 pub mod project;
+pub mod protocol;
 pub mod reference;
 pub mod store;
 pub mod vault;

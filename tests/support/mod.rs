@@ -3,11 +3,16 @@
 //! Nothing here can reach the real `op` or 1Password.
 #![allow(dead_code)]
 
+use sesam::paths::Paths;
+use sesam::protocol::{Code, Request, Response};
+use sesam::vault::{Exact, Field, File, Item, ProjectSecrets, Secret};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 pub const SESAM_BIN: &str = env!("CARGO_BIN_EXE_sesam");
 const FAKE_OP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fake-op.sh");
@@ -161,4 +166,97 @@ impl Sandbox {
         git(project, &["worktree", "add", "-q", "-b", &branch, path.to_str().expect("utf-8 path")]);
         path
     }
+
+    /// Where this sandbox's sesam keeps its files.
+    pub fn paths(&self) -> Paths {
+        Paths::under(&self.sesam_home)
+    }
+
+    /// Start the background process (if needed) and load these projects.
+    pub fn load(&self, expires_in: Duration, projects: BTreeMap<String, ProjectSecrets>) {
+        let paths = self.paths();
+        sesam::daemon::spawn_detached(&paths, std::path::Path::new(SESAM_BIN))
+            .expect("start the background process");
+        let expires_at = sesam::log::now() + expires_in.as_secs();
+        let answer = sesam::client::request(&paths, &Request::Load { expires_at, projects });
+        assert_eq!(answer, Ok(Response::Ok));
+    }
+
+    /// One request to this sandbox's background process.
+    pub fn request(&self, request: &Request) -> Result<Response, Code> {
+        sesam::client::request(&self.paths(), request)
+    }
+}
+
+impl Drop for Sandbox {
+    /// Never leave a background process behind when a test ends.
+    fn drop(&mut self) {
+        if self.paths().socket().exists() {
+            let _ = sesam::client::request(&self.paths(), &Request::Lock);
+        }
+    }
+}
+
+pub fn secret(text: &str) -> Secret {
+    Secret::new(text.as_bytes().to_vec())
+}
+
+pub const TOKEN_REF: &str = "op://Private/Cloudflare API/token";
+pub const TOKEN_VALUE: &str = "tok-123";
+pub const BLOB_REF: &str = "op://Private/Cloudflare API/blob";
+pub const BLOB_VALUE: &[u8] = b"a\nb\n\xff";
+pub const KEY_FILE_VALUE: &str = "-----BEGIN PRIVATE KEY-----\nabc\n";
+
+/// What one project may use in most tests: two field entries of the item
+/// "Cloudflare API" and the whole item "App Store Connect".
+pub fn fixture_secrets() -> ProjectSecrets {
+    let field = |id: &str, label: &str, section: Option<(&str, &str)>, value: &str| Field {
+        id: id.to_string(),
+        label: label.to_string(),
+        section_id: section.map(|(id, _)| id.to_string()),
+        section_label: section.map(|(_, label)| label.to_string()),
+        value: secret(value),
+    };
+    ProjectSecrets {
+        name: "bleep".to_string(),
+        items: vec![
+            Item {
+                id: "itm1".to_string(),
+                title: "Cloudflare API".to_string(),
+                vault_id: "vlt1".to_string(),
+                vault_name: "Private".to_string(),
+                whole: false,
+                fields: vec![],
+                files: vec![],
+                exact: vec![
+                    Exact { key: "token".to_string(), value: secret(TOKEN_VALUE) },
+                    Exact { key: "blob".to_string(), value: Secret::new(BLOB_VALUE.to_vec()) },
+                ],
+            },
+            Item {
+                id: "itm2".to_string(),
+                title: "App Store Connect".to_string(),
+                vault_id: "vlt1".to_string(),
+                vault_name: "Private".to_string(),
+                whole: true,
+                fields: vec![
+                    field("username", "username", None, "patrick"),
+                    field("f-kid", "Key ID", Some(("sec1", "API")), "KID42"),
+                ],
+                files: vec![File {
+                    id: "file1".to_string(),
+                    name: "AuthKey_ABC.p8".to_string(),
+                    section_id: None,
+                    section_label: None,
+                    content: secret(KEY_FILE_VALUE),
+                }],
+                exact: vec![],
+            },
+        ],
+    }
+}
+
+/// The fixture loaded for one project id.
+pub fn fixture(project_id: &str) -> BTreeMap<String, ProjectSecrets> {
+    BTreeMap::from([(project_id.to_string(), fixture_secrets())])
 }

@@ -1,0 +1,57 @@
+//! One request to the background process. It never waits long: when nobody
+//! answers, the caller is told at once that sesam is locked or expired.
+
+use crate::log;
+use crate::paths::Paths;
+use crate::protocol::{Code, Request, Response};
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+use zeroize::Zeroizing;
+
+/// How long any single socket operation may take.
+pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Send one request and return the answer. `Err(Locked)` or `Err(Expired)`
+/// when no background process answers.
+pub fn request(paths: &Paths, request: &Request) -> Result<Response, Code> {
+    let Ok(stream) = UnixStream::connect(paths.socket()) else {
+        return Err(why_nobody_answers(paths));
+    };
+    // A background process that stops answering halfway counts as locked.
+    exchange(stream, request).ok_or(Code::Locked)
+}
+
+fn exchange(mut stream: UnixStream, request: &Request) -> Option<Response> {
+    stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
+    stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
+
+    // The line may carry values (a load), so wipe it after sending.
+    let mut line = Zeroizing::new(serde_json::to_vec(request).ok()?);
+    line.push(b'\n');
+    stream.write_all(&line).ok()?;
+
+    let mut answer = Zeroizing::new(Vec::new());
+    BufReader::new(&stream).read_until(b'\n', &mut answer).ok()?;
+    serde_json::from_slice(&answer).ok()
+}
+
+/// What the background process left behind when it loaded values.
+#[derive(Deserialize)]
+struct UnlockState {
+    expires_at: u64,
+}
+
+/// Without a background process there are no values. If the last unlock ran
+/// out, say so; in every other case (never unlocked, locked, crashed,
+/// rebooted) it is simply locked.
+fn why_nobody_answers(paths: &Paths) -> Code {
+    let state = std::fs::read(paths.state_file())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<UnlockState>(&bytes).ok());
+    match state {
+        Some(state) if state.expires_at <= log::now() => Code::Expired,
+        _ => Code::Locked,
+    }
+}

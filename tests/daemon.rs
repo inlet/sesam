@@ -1,0 +1,218 @@
+//! The background process: it serves what was loaded, and nothing after
+//! expiry or lock.
+
+mod support;
+
+use sesam::log;
+use sesam::protocol::{Code, ProjectStatus, Request, Response};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use support::{fixture, secret, Sandbox, TOKEN_REF, TOKEN_VALUE};
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+fn resolve(project: &str, refs: &[&str]) -> Request {
+    Request::Resolve { project: project.to_string(), refs: refs.iter().map(|r| r.to_string()).collect() }
+}
+
+fn status(sb: &Sandbox) -> (u64, u32, Vec<ProjectStatus>) {
+    match sb.request(&Request::Status) {
+        Ok(Response::Status { expires_at, pid, projects }) => (expires_at, pid, projects),
+        other => panic!("no status: {other:?}"),
+    }
+}
+
+fn process_exists(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks whether the process exists.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+#[test]
+fn load_then_resolve_returns_the_values() {
+    let sb = Sandbox::new();
+    sb.load(HOUR, fixture("p1"));
+
+    let answer = sb.request(&resolve("p1", &[TOKEN_REF, "op://vlt1/itm2/username"]));
+    assert_eq!(answer, Ok(Response::Values { values: vec![secret(TOKEN_VALUE), secret("patrick")] }));
+
+    let (_, _, projects) = status(&sb);
+    assert_eq!(projects, [ProjectStatus { id: "p1".into(), name: "bleep".into(), entries: 3 }]);
+}
+
+#[test]
+fn resolve_is_all_or_nothing_and_names_the_failing_reference() {
+    let sb = Sandbox::new();
+    sb.load(HOUR, fixture("p1"));
+
+    let other = "op://Private/Cloudflare API/other";
+    assert_eq!(
+        sb.request(&resolve("p1", &[TOKEN_REF, other])),
+        Ok(Response::Refused { code: Code::NotApproved, reference: Some(other.to_string()) })
+    );
+
+    let missing = "op://Private/App Store Connect/nope";
+    assert_eq!(
+        sb.request(&resolve("p1", &[missing])),
+        Ok(Response::Refused { code: Code::NotFound, reference: Some(missing.to_string()) })
+    );
+
+    assert_eq!(
+        sb.request(&resolve("p1", &["not a reference"])),
+        Ok(Response::Refused { code: Code::NotApproved, reference: Some("not a reference".to_string()) })
+    );
+}
+
+#[test]
+fn unknown_project_is_not_approved() {
+    let sb = Sandbox::new();
+    sb.load(HOUR, fixture("p1"));
+
+    assert_eq!(
+        sb.request(&resolve("other", &[TOKEN_REF])),
+        Ok(Response::Refused { code: Code::NotApproved, reference: Some(TOKEN_REF.to_string()) })
+    );
+}
+
+#[test]
+fn no_daemon_is_locked() {
+    let sb = Sandbox::new();
+    let started = Instant::now();
+    assert_eq!(sb.request(&Request::Status), Err(Code::Locked));
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn expiry_wipes_and_reports_expired() {
+    let sb = Sandbox::new();
+    sb.load(Duration::from_secs(2), fixture("p1"));
+    let (_, pid, _) = status(&sb);
+    assert!(process_exists(pid));
+
+    sleep(Duration::from_millis(3200));
+
+    assert_eq!(sb.request(&resolve("p1", &[TOKEN_REF])), Err(Code::Expired));
+    assert!(!sb.paths().socket().exists(), "the socket file is still there");
+    assert!(!process_exists(pid), "the background process is still running");
+    assert!(log::read(&sb.paths()).iter().any(|e| e.event == "expire"));
+}
+
+#[test]
+fn stale_socket_reports_locked_at_once() {
+    let sb = Sandbox::new();
+    let paths = sb.paths();
+    std::fs::create_dir_all(&paths.state_dir).unwrap();
+    drop(UnixListener::bind(paths.socket()).unwrap());
+    assert!(paths.socket().exists());
+
+    let started = Instant::now();
+    assert_eq!(sb.request(&Request::Status), Err(Code::Locked));
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn second_load_replaces_values_and_restarts_the_clock() {
+    let sb = Sandbox::new();
+    sb.load(Duration::from_secs(60), fixture("p1"));
+    let (first_expiry, first_pid, _) = status(&sb);
+
+    sb.load(HOUR, fixture("p2"));
+    let (second_expiry, second_pid, projects) = status(&sb);
+
+    assert_eq!(second_pid, first_pid, "a second background process was started");
+    assert!(second_expiry >= first_expiry + 3000);
+    assert_eq!(projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p2"]);
+    assert_eq!(
+        sb.request(&resolve("p1", &[TOKEN_REF])),
+        Ok(Response::Refused { code: Code::NotApproved, reference: Some(TOKEN_REF.to_string()) })
+    );
+    assert_eq!(
+        sb.request(&resolve("p2", &[TOKEN_REF])),
+        Ok(Response::Values { values: vec![secret(TOKEN_VALUE)] })
+    );
+}
+
+#[test]
+fn expiry_is_capped_at_twelve_hours() {
+    let sb = Sandbox::new();
+    sb.load(Duration::from_secs(100 * 3600), fixture("p1"));
+    let (expires_at, _, _) = status(&sb);
+    assert!(expires_at <= log::now() + 12 * 3600 + 5);
+    assert!(expires_at >= log::now() + 12 * 3600 - 5);
+}
+
+#[test]
+fn lock_wipes_and_then_reports_locked() {
+    let sb = Sandbox::new();
+    sb.load(HOUR, fixture("p1"));
+    let (_, pid, _) = status(&sb);
+    assert!(sb.paths().state_file().exists());
+
+    assert_eq!(sb.request(&Request::Lock), Ok(Response::Ok));
+    sleep(Duration::from_millis(300));
+
+    assert_eq!(sb.request(&resolve("p1", &[TOKEN_REF])), Err(Code::Locked));
+    assert!(!sb.paths().state_file().exists());
+    assert!(!sb.paths().socket().exists());
+    assert!(!process_exists(pid));
+    assert!(log::read(&sb.paths()).iter().any(|e| e.event == "lock"));
+}
+
+#[test]
+fn silent_client_does_not_block_others() {
+    let sb = Sandbox::new();
+    sb.load(HOUR, fixture("p1"));
+
+    let _silent = UnixStream::connect(sb.paths().socket()).unwrap();
+    let started = Instant::now();
+    assert!(matches!(sb.request(&resolve("p1", &[TOKEN_REF])), Ok(Response::Values { .. })));
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn item_request_returns_ids_and_names_only() {
+    let sb = Sandbox::new();
+    sb.load(HOUR, fixture("p1"));
+
+    let item = |name: &str, vault: Option<&str>| {
+        sb.request(&Request::Item {
+            project: "p1".to_string(),
+            item: name.to_string(),
+            vault: vault.map(str::to_string),
+        })
+    };
+    assert_eq!(
+        item("App Store Connect", None),
+        Ok(Response::Item {
+            id: "itm2".into(),
+            title: "App Store Connect".into(),
+            vault_id: "vlt1".into(),
+            vault_name: "Private".into(),
+        })
+    );
+    assert!(matches!(item("itm1", Some("Private")), Ok(Response::Item { .. })));
+    assert_eq!(
+        item("Unknown", Some("Private")),
+        Ok(Response::Refused { code: Code::NotApproved, reference: Some("op://Private/Unknown".into()) })
+    );
+}
+
+#[test]
+fn codes_have_distinct_exit_codes() {
+    let expected = [
+        (Code::Unsupported, 64, "unsupported"),
+        (Code::NoReason, 65, "no_reason"),
+        (Code::NoManifest, 66, "no_manifest"),
+        (Code::NotFound, 67, "not_found"),
+        (Code::Locked, 69, "locked"),
+        (Code::Internal, 70, "internal"),
+        (Code::Expired, 75, "expired"),
+        (Code::NotApproved, 77, "not_approved"),
+    ];
+    assert_eq!(Code::ALL.len(), expected.len());
+    for (code, exit, word) in expected {
+        assert_eq!(code.exit_code(), exit);
+        assert_eq!(code.as_str(), word);
+        assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{word}\""));
+    }
+}
