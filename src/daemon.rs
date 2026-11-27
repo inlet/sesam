@@ -7,9 +7,11 @@
 use crate::client::IO_TIMEOUT;
 use crate::fsutil;
 use crate::log::{self, Event};
+use crate::notify;
 use crate::paths::Paths;
 use crate::protocol::{Code, ProjectStatus, Request, Response};
 use crate::reference::Reference;
+use crate::timefmt;
 use crate::vault::{ProjectSecrets, Refusal};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
@@ -26,6 +28,20 @@ use zeroize::Zeroizing;
 /// The longest an unlock can last. The owner chose this limit.
 pub const MAX_UNLOCK: Duration = Duration::from_secs(12 * 60 * 60);
 
+/// The owner is warned this long before an unlock in use runs out.
+pub const WARN_BEFORE: Duration = Duration::from_secs(30 * 60);
+
+/// "In use" means a request was served within this time.
+pub const ACTIVE_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// Whether to warn the owner now that the unlock is about to end: once,
+/// in the last half hour, and only when agents were using secrets lately.
+pub fn should_warn(now: u64, expires_at: u64, last_served: Option<u64>, warned: bool) -> bool {
+    let in_last_stretch = now < expires_at && now + WARN_BEFORE.as_secs() >= expires_at;
+    let in_use = last_served.is_some_and(|served| now.saturating_sub(served) <= ACTIVE_WINDOW.as_secs());
+    !warned && in_last_stretch && in_use
+}
+
 /// A background process that gets nothing to hold stops again after this.
 const STARTUP_GRACE: Duration = Duration::from_secs(30);
 
@@ -37,6 +53,10 @@ struct State {
     /// `None` until the first load.
     expires_at: Option<u64>,
     projects: BTreeMap<String, ProjectSecrets>,
+    /// When a request last got its values.
+    last_served: Option<u64>,
+    /// Whether the owner was already warned about this unlock running out.
+    warned: bool,
 }
 
 struct Shared {
@@ -99,7 +119,25 @@ fn watch_the_clock(shared: &Shared) {
     let started = Instant::now();
     loop {
         thread::sleep(TICK);
-        let expires_at = shared.state().expires_at;
+        let now = log::now();
+        let (expires_at, warn) = {
+            let mut state = shared.state();
+            let warn = state
+                .expires_at
+                .is_some_and(|expires_at| should_warn(now, expires_at, state.last_served, state.warned));
+            if warn {
+                state.warned = true;
+            }
+            (state.expires_at, warn)
+        };
+        if warn {
+            if let Some(expires_at) = expires_at {
+                notify::banner(&format!(
+                    "Unlock ends at {} and agents are still using secrets. Run 'sesam unlock' to extend.",
+                    timefmt::clock(expires_at)
+                ));
+            }
+        }
         match expires_at {
             Some(expires_at) if log::now() >= expires_at => {
                 stop(shared, "expire", true);
@@ -179,6 +217,8 @@ fn answer(shared: &Shared, request: Request) -> Response {
             // The old values are dropped here, which wipes them.
             state.projects = projects;
             state.expires_at = Some(expires_at);
+            // A new unlock may be warned about again.
+            state.warned = false;
             let unlock_state = serde_json::json!({ "unlocked_at": now, "expires_at": expires_at });
             let _ = fsutil::write_private(&shared.paths.state_file(), unlock_state.to_string().as_bytes());
             Response::Ok
@@ -202,6 +242,7 @@ fn answer(shared: &Shared, request: Request) -> Response {
                     Err(Refusal::NotFound) => return refused(Code::NotFound, Some(raw.clone())),
                 }
             }
+            state.last_served = Some(now);
             Response::Values { values }
         }
         Request::Item { project, item, vault } => {
@@ -296,4 +337,20 @@ pub fn spawn_detached(paths: &Paths, exe: &Path) -> io::Result<()> {
         thread::sleep(Duration::from_millis(20));
     }
     Err(io::Error::other("the background process did not answer"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_warn_truth_table() {
+        assert!(should_warn(1000, 1000 + 1700, Some(900), false));
+        assert!(should_warn(1000, 1000 + 1800, Some(1000), false));
+        assert!(!should_warn(1000, 1000 + 1900, Some(900), false)); // more than 30 minutes left
+        assert!(!should_warn(1000, 1000 + 1700, None, false)); // nobody used it
+        assert!(!should_warn(5000, 5000 + 1700, Some(1000), false)); // last use over an hour ago
+        assert!(!should_warn(1000, 1000 + 1700, Some(900), true)); // already warned
+        assert!(!should_warn(3000, 3000, Some(2900), false)); // already over
+    }
 }

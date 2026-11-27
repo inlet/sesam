@@ -11,6 +11,7 @@ pub mod handover;
 pub mod hook;
 pub mod log;
 pub mod manifest;
+pub mod notify;
 pub mod paths;
 pub mod project;
 pub mod protocol;

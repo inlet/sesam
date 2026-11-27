@@ -216,3 +216,60 @@ fn codes_have_distinct_exit_codes() {
         assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{word}\""));
     }
 }
+
+/// A stand-in for the notification command: it appends its argument to a
+/// file. Returns the command and the file.
+fn notify_stub(sb: &Sandbox) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = sb.home.join("notify.sh");
+    let record = sb.home.join("notified.txt");
+    std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n", record.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, record)
+}
+
+fn notified(record: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(record).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+#[test]
+fn warning_fires_once_when_secrets_were_used() {
+    let sb = Sandbox::new();
+    let (script, record) = notify_stub(&sb);
+    sb.start_daemon(&[("SESAM_NOTIFY_CMD", script.as_os_str())]);
+
+    // Twenty seconds is already inside the last half hour.
+    sb.load(Duration::from_secs(20), fixture("p1"));
+    sleep(Duration::from_millis(900));
+    assert!(notified(&record).is_empty(), "warned although nothing was served");
+
+    assert!(matches!(sb.request(&resolve("p1", &[TOKEN_REF])), Ok(Response::Values { .. })));
+    sleep(Duration::from_millis(1500));
+    let lines = notified(&record);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("Unlock ends at "), "{}", lines[0]);
+    assert!(lines[0].ends_with(" and agents are still using secrets. Run 'sesam unlock' to extend."), "{}", lines[0]);
+
+    // Unlocking again makes a later warning possible again.
+    sb.load(Duration::from_secs(20), fixture("p1"));
+    sleep(Duration::from_millis(1500));
+    assert_eq!(notified(&record).len(), 2);
+}
+
+#[test]
+fn no_warning_when_nothing_was_served() {
+    let sb = Sandbox::new();
+    let (script, record) = notify_stub(&sb);
+    sb.start_daemon(&[("SESAM_NOTIFY_CMD", script.as_os_str())]);
+
+    sb.load(Duration::from_secs(20), fixture("p1"));
+    // A refused request is not use.
+    assert!(matches!(
+        sb.request(&resolve("p1", &["op://Private/Cloudflare API/other"])),
+        Ok(Response::Refused { .. })
+    ));
+    assert!(matches!(sb.request(&Request::Status), Ok(Response::Status { .. })));
+    sleep(Duration::from_millis(1500));
+
+    assert!(notified(&record).is_empty(), "{:?}", notified(&record));
+}

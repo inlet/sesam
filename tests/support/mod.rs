@@ -201,11 +201,40 @@ impl Sandbox {
     /// Start the background process (if needed) and load these projects.
     pub fn load(&self, expires_in: Duration, projects: BTreeMap<String, ProjectSecrets>) {
         let paths = self.paths();
+        if std::os::unix::net::UnixStream::connect(paths.socket()).is_err() {
+            // Started here with a notifier that does nothing, so a test can
+            // never put a real banner on the owner's screen.
+            self.start_daemon(&[("SESAM_NOTIFY_CMD", std::ffi::OsStr::new("/usr/bin/true"))]);
+        }
         sesam::daemon::spawn_detached(&paths, std::path::Path::new(SESAM_BIN))
             .expect("start the background process");
         let expires_at = sesam::log::now() + expires_in.as_secs();
         let answer = sesam::client::request(&paths, &Request::Load { expires_at, projects });
         assert_eq!(answer, Ok(Response::Ok));
+    }
+
+    /// Start the background process with extra environment variables, as
+    /// `sesam unlock` would have passed them on from the owner's shell.
+    pub fn start_daemon(&self, env: &[(&str, &std::ffi::OsStr)]) {
+        let paths = self.paths();
+        let mut cmd = Command::new(SESAM_BIN);
+        cmd.arg("daemon")
+            .arg("--state-dir")
+            .arg(&paths.state_dir)
+            .arg("--config-dir")
+            .arg(&paths.config_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (name, value) in env {
+            cmd.env(name, value);
+        }
+        assert!(cmd.status().expect("start the background process").success());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::os::unix::net::UnixStream::connect(paths.socket()).is_err() {
+            assert!(std::time::Instant::now() < deadline, "the background process did not answer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// One request to this sandbox's background process.
