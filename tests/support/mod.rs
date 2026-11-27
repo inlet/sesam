@@ -113,3 +113,52 @@ pub fn stdout(out: &Output) -> String {
 pub fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
+
+/// Run git hermetically: no global or system config, no signing.
+pub fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid"])
+        .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Write `.claude/vault.json` with these entries into a checkout.
+pub fn write_manifest(checkout: &std::path::Path, entries: &[&str]) {
+    let dir = checkout.join(".claude");
+    fs::create_dir_all(&dir).expect("manifest dir");
+    let list: Vec<String> = entries.iter().map(|e| format!("{e:?}")).collect();
+    fs::write(dir.join("vault.json"), format!("{{\"secrets\": [{}]}}\n", list.join(", ")))
+        .expect("write manifest");
+}
+
+impl Sandbox {
+    /// A git repository with one commit, at `<sandbox>/projects/<name>`.
+    pub fn git_project(&self, name: &str) -> PathBuf {
+        let root = self.fake.parent().expect("sandbox root").join("projects").join(name);
+        fs::create_dir_all(&root).expect("project dir");
+        git(&root, &["init", "-q"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        root
+    }
+
+    /// A linked worktree of `project`, next to it, on a new branch.
+    pub fn worktree(&self, project: &std::path::Path, name: &str) -> PathBuf {
+        let path = project.parent().expect("projects dir").join(name);
+        let branch = name.replace(' ', "-");
+        git(project, &["worktree", "add", "-q", "-b", &branch, path.to_str().expect("utf-8 path")]);
+        path
+    }
+}

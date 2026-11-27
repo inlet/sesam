@@ -4,6 +4,9 @@
 
 pub mod cli;
 pub mod handover;
+pub mod manifest;
+pub mod paths;
+pub mod project;
 pub mod reference;
 
 /// True when this process was started by Claude Code: a Bash tool command, a
