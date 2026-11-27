@@ -10,12 +10,28 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use support::{fixture, run_with_stdin, stdout, write_manifest, Sandbox, HOUR, TOKEN_REF};
 
-const HOW_TO: [&str; 4] = [
+const HOW_TO: [&str; 6] = [
     "Inside Claude Code, `op read`, `op run`, `op inject` and `op item get --format json` are answered by sesam, never by 1Password.",
     "Say why in front of a command that needs secrets: SESAM_REASON=\"...\" <command>",
     "Run `sesam check` before a script that needs secrets; exit 0 means they are available.",
-    "If a call is refused (locked, expired, not_approved): do not wait or retry. Continue with work that needs no secrets and say so in your report. New secrets go in .claude/vault.json; the owner approves them at the next `sesam unlock`.",
+    "A refused call fails at once with `sesam: <word>:`. locked, expired: the owner must run `sesam unlock`. not_approved: add the entry to .claude/vault.json; the owner approves it at the next `sesam unlock`. not_found: the approved item has no such field. no_reason: set SESAM_REASON. no_manifest: this project asks for nothing. unsupported: only the four commands above are answered.",
+    "Never wait or retry after a refusal. Continue with work that needs no secrets and say so in your report.",
+    "A program you start outside this session's shell, such as in another terminal with `hc run`, does not carry Claude Code's mark, and its `op` calls would open 1Password and wait for the owner. Start it as: env SESAM_AGENT=1 SESAM_REASON=\"...\" <command>",
 ];
+const FOUR_ENTRIES: &str = "op://Private/Cloudflare API/token, op://Private/Cloudflare API/blob, \
+                            op://Private/Cloudflare API/nul, op://Private/App Store Connect (whole item)";
+
+/// Record that the owner approved these entries for the project.
+fn approve(sb: &Sandbox, project: &Path, entries: &[&str]) {
+    let mut store = Store::load(&sb.paths());
+    store.remember(&sesam::project::locate(project).unwrap());
+    store.projects.get_mut(&sb.project_id(project)).unwrap().approved = entries.iter().map(|e| e.to_string()).collect();
+    store.save(&sb.paths()).unwrap();
+}
+
+fn approve_the_usual(sb: &Sandbox, project: &Path) {
+    approve(sb, project, &[TOKEN_REF, support::BLOB_REF, support::NUL_REF, "op://Private/App Store Connect"]);
+}
 const NO_MANIFEST: &str = "sesam: this project has no .claude/vault.json, so `op` calls fail at once here. Inside Claude Code `op` never opens 1Password.";
 
 fn input(cwd: &Path, session: &str) -> String {
@@ -31,16 +47,13 @@ fn lines(sb: &Sandbox, cwd: &Path) -> Vec<String> {
 fn unlocked_project_gets_the_full_text_with_the_time() {
     let sb = Sandbox::new();
     let project = sb.loaded_project("bleep");
+    approve_the_usual(&sb, &project);
 
     let text = lines(&sb, &project);
 
     let time = text[0].strip_prefix("sesam: secrets for bleep are UNLOCKED until ").and_then(|rest| rest.strip_suffix('.'));
     assert!(time.is_some_and(|time| time.len() == 5 && time.as_bytes()[2] == b':'), "{}", text[0]);
-    assert_eq!(
-        text[1],
-        "Requested in .claude/vault.json: op://Private/Cloudflare API/token, op://Private/Cloudflare API/blob, \
-         op://Private/Cloudflare API/nul, op://Private/App Store Connect (whole item)"
-    );
+    assert_eq!(text[1], format!("Approved: {FOUR_ENTRIES}"));
     assert_eq!(text[2..], HOW_TO);
 }
 
@@ -48,17 +61,25 @@ fn unlocked_project_gets_the_full_text_with_the_time() {
 fn a_session_in_a_worktree_is_told_the_same() {
     let sb = Sandbox::new();
     let project = sb.loaded_project("bleep");
+    approve_the_usual(&sb, &project);
     let worktree = sb.worktree(&project, "feature");
     fs::create_dir_all(worktree.join("src")).unwrap();
 
+    // The worktree has no manifest of its own; the main checkout's counts.
     let text = lines(&sb, &worktree.join("src"));
     assert!(text[0].starts_with("sesam: secrets for bleep are UNLOCKED until "), "{}", text[0]);
-    // The worktree has no manifest of its own; the main checkout's is shown.
-    assert!(text[1].starts_with("Requested in .claude/vault.json: op://Private/Cloudflare API/token, "));
+    assert_eq!(text[1], format!("Approved: {FOUR_ENTRIES}"));
+    assert_eq!(text[2..], HOW_TO);
 
-    write_manifest(&worktree, &[TOKEN_REF, "op://Private/New thing/key"]);
+    // What this checkout asks for beyond that is named separately.
+    write_manifest(&worktree, &[TOKEN_REF, "op://Private/New thing/key", "op://Private/Other item"]);
     let text = lines(&sb, &worktree);
-    assert_eq!(text[1], "Requested in .claude/vault.json: op://Private/Cloudflare API/token, op://Private/New thing/key");
+    assert_eq!(text[1], format!("Approved: {FOUR_ENTRIES}"));
+    assert_eq!(
+        text[2],
+        "Asked in .claude/vault.json but not approved yet: op://Private/New thing/key, op://Private/Other item (whole item)"
+    );
+    assert_eq!(text[3..], HOW_TO);
 }
 
 #[test]
@@ -66,8 +87,11 @@ fn locked_expired_and_not_approved_first_lines() {
     let sb = Sandbox::new();
     let project = sb.project_with_manifest("bleep");
 
-    assert_eq!(lines(&sb, &project)[0], "sesam: secrets for bleep are LOCKED.");
-    assert_eq!(lines(&sb, &project).len(), 6);
+    let text = lines(&sb, &project);
+    assert_eq!(text[0], "sesam: secrets for bleep are LOCKED.");
+    assert_eq!(text[1], "Approved: nothing yet");
+    assert_eq!(text[2], format!("Asked in .claude/vault.json but not approved yet: {FOUR_ENTRIES}"));
+    assert_eq!(text[3..], HOW_TO);
 
     sb.load(HOUR, fixture("another-project"));
     assert_eq!(lines(&sb, &project)[0], "sesam: nothing is approved for bleep yet.");
@@ -164,8 +188,9 @@ fn bad_input_and_malformed_manifest_still_exit_0() {
     assert_eq!(out.status.code(), Some(0));
     let text = stdout(&out);
     assert!(text.starts_with("sesam: secrets for broken are LOCKED.\n"), "{text}");
-    assert!(text.lines().nth(1).unwrap().starts_with(".claude/vault.json could not be read: "), "{text}");
-    assert_eq!(text.lines().count(), 6);
+    assert_eq!(text.lines().nth(1).unwrap(), "Approved: nothing yet");
+    assert!(text.lines().nth(2).unwrap().starts_with(".claude/vault.json could not be read: "), "{text}");
+    assert_eq!(text.lines().count(), 9);
 
     // An unknown hook name is not an error either.
     let mut cmd = sb.sesam();

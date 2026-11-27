@@ -33,6 +33,12 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new() -> Sandbox {
+        // Whatever starts a background process from this test process gets a
+        // notifier that does nothing, so no test, not even an aborted one,
+        // can put a real banner on the owner's screen later.
+        static QUIET: std::sync::Once = std::sync::Once::new();
+        QUIET.call_once(|| std::env::set_var("SESAM_NOTIFY_CMD", "/usr/bin/true"));
+
         // Under /tmp with a short name: a Unix socket path must stay under 104 bytes.
         let dir = tempfile::Builder::new()
             .prefix("sesam")
@@ -70,6 +76,7 @@ impl Sandbox {
         cmd.env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_CHILD_SESSION")
             .env_remove("CLAUDE_ENV_FILE")
+            .env_remove("SESAM_AGENT")
             .env_remove("SESAM_REASON")
             .env_remove("SESAM_SESSION")
             .env_remove("FAKE_OP_ECHO")
@@ -78,6 +85,11 @@ impl Sandbox {
             .env("SESAM_REAL_OP", self.realbin.join("op"))
             .env("HOME", &self.home);
         cmd
+    }
+
+    /// Any program, with this sandbox's environment, outside Claude Code.
+    pub fn command(&self, program: impl Into<PathBuf>) -> Command {
+        self.base(program.into())
     }
 
     /// The binary called as `op`, outside Claude Code.

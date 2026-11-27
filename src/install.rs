@@ -290,14 +290,20 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         (Ok(through), Ok(direct)) if through.status.success() && direct.status.success() && through.stdout == direct.stdout
     );
     if !same_answer {
-        undo_link(&places);
+        // As long as the link is there, the owner's own `op` is broken.
+        // It goes, also when an earlier install made it.
+        let _ = fs::remove_file(&places.op);
+        let mut message =
+            "sesam: the installed op did not answer like the real op, so the link was taken out again.".to_string();
         if !already_hooked {
             let _ = match &original_text {
                 Some(text) => fs::write(&places.settings, text),
                 None => fs::remove_file(&places.settings),
             };
+            message = "sesam: the installed op did not answer like the real op, so the link and the hook were taken out again."
+                .to_string();
         }
-        console.say("sesam: the installed op did not answer like the real op, so the link and the hook were taken out again.");
+        console.say(&message);
         return 70;
     }
 

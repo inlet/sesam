@@ -23,8 +23,12 @@ pub mod timefmt;
 pub mod unlock;
 pub mod vault;
 
-/// True when this process was started by Claude Code: a Bash tool command, a
-/// hook, or an MCP server. Claude Code sets `CLAUDECODE=1` on all of them.
+/// True when this process belongs to an agent session, so that the real
+/// `op` must not be run. Claude Code sets `CLAUDECODE=1` on everything it
+/// starts: Bash tool commands, hooks and MCP servers. A program an agent
+/// starts somewhere Claude Code's environment does not reach (another
+/// terminal) is marked by the agent itself with `SESAM_AGENT=1`.
 pub fn inside_claude_code() -> bool {
-    std::env::var_os("CLAUDECODE").is_some_and(|v| !v.is_empty())
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    set("CLAUDECODE") || set("SESAM_AGENT")
 }

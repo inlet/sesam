@@ -21,5 +21,4 @@ zeroize = "1"
 tempfile = "3"
 
 [profile.release]
-panic = "abort"
 strip = true

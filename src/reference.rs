@@ -24,6 +24,7 @@ pub enum RefError {
     TooManySegments,
     OneTimePassword,
     WholeItemWithQuery,
+    ControlCharacter,
 }
 
 impl fmt::Display for RefError {
@@ -35,6 +36,7 @@ impl fmt::Display for RefError {
             RefError::TooManySegments => "too many parts (at most vault/item/section/field)",
             RefError::OneTimePassword => "one-time passwords cannot be kept",
             RefError::WholeItemWithQuery => "a whole-item entry cannot have a ?query",
+            RefError::ControlCharacter => "it contains a control character",
         })
     }
 }
@@ -68,6 +70,11 @@ impl Reference {
         let Some(body) = raw.strip_prefix("op://") else {
             return Err(RefError::NotAReference);
         };
+        // No vault, item or field has one, and in a manifest entry it could
+        // rewrite the line the owner reads before approving.
+        if raw.chars().any(char::is_control) {
+            return Err(RefError::ControlCharacter);
+        }
         let (path, query) = match body.split_once('?') {
             Some((path, query)) => (path, Some(query.to_string())),
             None => (body, None),

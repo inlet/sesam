@@ -326,3 +326,31 @@ fn uninstall_removes_only_what_install_added() {
     assert_eq!(uninstall(&sb.home, false, &mut console), 0);
     assert!(bin.join("sesam").exists());
 }
+
+#[test]
+fn a_reinstall_that_fails_the_check_takes_the_link_out() {
+    // If op through sesam does not answer like the real op, the owner's op
+    // is broken for as long as the link is there, whoever made the link.
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+
+    let odd = sb.home.join("odd");
+    fs::create_dir_all(&odd).unwrap();
+    fs::copy(sb.realbin.join("op"), odd.join("op-real")).unwrap();
+    let mut broken = opts(&sb);
+    broken.real_op = Some(odd.join("op-real"));
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&broken, &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link is still there");
+    let last = console.lines.last().unwrap();
+    assert!(last.starts_with("sesam: the installed op did not answer like the real op"), "{last}");
+    // The hook was there before this run and is harmless without the link:
+    // it stays, and the message does not claim otherwise.
+    assert!(!last.contains("hook"), "{last}");
+    assert_eq!(settings(&sb)["hooks"]["SessionStart"][1], our_entry(&sb));
+}

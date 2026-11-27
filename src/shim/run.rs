@@ -85,8 +85,9 @@ pub fn run(ctx: &Context, args: &[OsString]) -> i32 {
         }
     }
 
-    // Variables from the env files: a later file wins over an earlier one,
-    // and what is already in the environment wins over all of them.
+    // Variables from the env files. As with the real op, an env file wins
+    // over what is already in the environment, and a later file wins over
+    // an earlier one.
     let mut from_files: Vec<(String, String)> = Vec::new();
     for file in &env_files {
         let text = match std::fs::read_to_string(file) {
@@ -101,11 +102,14 @@ pub fn run(ctx: &Context, args: &[OsString]) -> i32 {
             from_files.push((name, value));
         }
     }
-    from_files.retain(|(name, _)| env::var_os(name).is_none());
 
     // Every variable whose whole value is a reference gets the secret.
     let mut wanted: Vec<(OsString, String)> = Vec::new();
     for (name, value) in env::vars_os() {
+        // What an env file sets replaces the environment's value.
+        if from_files.iter().any(|(from_file, _)| name == from_file.as_str()) {
+            continue;
+        }
         if let Some(value) = value.to_str().filter(|value| is_reference(value)) {
             wanted.push((name, value.to_string()));
         }
@@ -199,6 +203,13 @@ fn run_masked(mut command: Command, secrets: &[Secret], program: &OsStr) -> i32 
 
     let status = child.wait();
     CHILD.store(0, Ordering::Relaxed);
+    // The command is gone, so there is nobody left to pass a signal on to.
+    // From here a signal ends this process as usual, also while a child the
+    // command left behind still holds the output open.
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: restoring the default action for a signal is always valid.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
     for pump in pumps {
         let _ = pump.join();
     }

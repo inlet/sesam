@@ -45,8 +45,10 @@ impl Context {
         let text = |name: &str| env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         // Claude Code marks commands run by its Bash tool and hooks; an MCP
-        // server it starts itself does not carry the mark.
-        let from_shell = env::var_os("CLAUDE_CODE_CHILD_SESSION").is_some_and(|v| !v.is_empty());
+        // server it starts itself does not carry the mark. A program an
+        // agent marked itself (SESAM_AGENT) is an agent's command too.
+        let set = |name: &str| env::var_os(name).is_some_and(|v| !v.is_empty());
+        let from_shell = set("CLAUDE_CODE_CHILD_SESSION") || set("SESAM_AGENT");
         Context {
             paths: Paths::from_env(),
             project: project::locate(&cwd),

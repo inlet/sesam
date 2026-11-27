@@ -344,3 +344,61 @@ fn a_project_whose_folder_is_gone_is_skipped() {
     assert_eq!(console.lines[..2], ["bleep  2 secrets, unchanged", "gone   missing, skipped"]);
     assert!(served(&sb, &root, TOKEN_REF));
 }
+
+#[test]
+fn nothing_left_to_unlock_wipes_what_was_unlocked() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    unlock(&sb, &root, &[true]);
+    assert!(served(&sb, &root, TOKEN_REF));
+    write_manifest(&root, &[]);
+
+    let (code, console) = unlock(&sb, &root, &[]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(console.lines[0], "bleep  0 secrets, 2 removed:");
+    assert_eq!(console.lines.last().unwrap(), "Nothing to unlock.");
+    std::thread::sleep(Duration::from_millis(300));
+    // What the owner just took away must not be served for hours more.
+    assert_eq!(sb.request(&Request::Status), Err(sesam::protocol::Code::Locked));
+    assert!(!served(&sb, &root, TOKEN_REF));
+}
+
+#[test]
+fn control_characters_cannot_disguise_what_is_approved() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = sb.git_project("bleep");
+    // An entry that tries to rewrite the line the owner reads.
+    let sneaky = "op://Private/App Store Connect\u{1b}[2K\rop://Private/Harmless/x";
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(
+        root.join(".claude/vault.json"),
+        serde_json::json!({ "secrets": [TOKEN_REF, sneaky] }).to_string(),
+    )
+    .unwrap();
+    log::append(
+        &sb.paths(),
+        &Event {
+            time: 10,
+            event: "request".to_string(),
+            project: Some("bleep".to_string()),
+            reference: Some(TOKEN_REF.to_string()),
+            reason: Some("a reason\u{1b}[1A\u{1b}[2Kthat hides the line above\u{7}".to_string()),
+            outcome: Some("locked".to_string()),
+            ..Event::default()
+        },
+    );
+
+    let (code, console) = unlock(&sb, &root, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    for line in &console.lines {
+        assert!(!line.chars().any(char::is_control), "a control character reached the terminal: {line:?}");
+    }
+    assert_eq!(console.lines[0], "bleep  1 secret, 1 new:");
+    assert!(console.lines.iter().any(|line| line.starts_with("  ! op://Private/App Store Connect")), "{}", console.text());
+    assert!(console.lines.iter().any(|line| line.starts_with("    asked by an agent: \"a reason")), "{}", console.text());
+    assert_eq!(approved(&sb, &root), [TOKEN_REF]);
+}

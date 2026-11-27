@@ -19,11 +19,13 @@ use std::path::{Path, PathBuf};
 const NO_MANIFEST: &str = "sesam: this project has no .claude/vault.json, so `op` calls fail at once here. \
                            Inside Claude Code `op` never opens 1Password.";
 
-const HOW_TO: [&str; 4] = [
+const HOW_TO: [&str; 6] = [
     "Inside Claude Code, `op read`, `op run`, `op inject` and `op item get --format json` are answered by sesam, never by 1Password.",
     "Say why in front of a command that needs secrets: SESAM_REASON=\"...\" <command>",
     "Run `sesam check` before a script that needs secrets; exit 0 means they are available.",
-    "If a call is refused (locked, expired, not_approved): do not wait or retry. Continue with work that needs no secrets and say so in your report. New secrets go in .claude/vault.json; the owner approves them at the next `sesam unlock`.",
+    "A refused call fails at once with `sesam: <word>:`. locked, expired: the owner must run `sesam unlock`. not_approved: add the entry to .claude/vault.json; the owner approves it at the next `sesam unlock`. not_found: the approved item has no such field. no_reason: set SESAM_REASON. no_manifest: this project asks for nothing. unsupported: only the four commands above are answered.",
+    "Never wait or retry after a refusal. Continue with work that needs no secrets and say so in your report.",
+    "A program you start outside this session's shell, such as in another terminal with `hc run`, does not carry Claude Code's mark, and its `op` calls would open 1Password and wait for the owner. Start it as: env SESAM_AGENT=1 SESAM_REASON=\"...\" <command>",
 ];
 
 /// The part of the hook's input that is used.
@@ -78,23 +80,37 @@ pub fn session_start(paths: &Paths, input: &str, env_file: Option<&Path>) -> Str
         Err(Code::Expired) => format!("sesam: the unlock for {name} EXPIRED."),
         _ => format!("sesam: secrets for {name} are LOCKED."),
     };
-    let asked = match requested {
+    // What the owner approved is what can be used. What the manifest asks
+    // for beyond that waits for the next unlock.
+    let shown = |entries: &[String]| -> String {
+        let marked: Vec<String> = entries
+            .iter()
+            .map(|entry| match Reference::parse_entry(entry) {
+                Ok(parsed) if parsed.is_whole_item() => format!("{entry} (whole item)"),
+                _ => entry.clone(),
+            })
+            .collect();
+        marked.join(", ")
+    };
+    let approved = store.projects.get(&project.id).map(|known| known.approved.clone()).unwrap_or_default();
+    let mut lines = vec![state];
+    lines.push(if approved.is_empty() {
+        "Approved: nothing yet".to_string()
+    } else {
+        format!("Approved: {}", shown(&approved))
+    });
+    match requested {
         Ok(entries) => {
-            let shown: Vec<String> = entries
-                .iter()
-                .map(|entry| match Reference::parse_entry(entry) {
-                    Ok(parsed) if parsed.is_whole_item() => format!("{entry} (whole item)"),
-                    _ => entry.clone(),
-                })
-                .collect();
-            format!("Requested in {MANIFEST_PATH}: {}", shown.join(", "))
+            let waiting: Vec<String> = entries.into_iter().filter(|entry| !approved.contains(entry)).collect();
+            if !waiting.is_empty() {
+                lines.push(format!("Asked in {MANIFEST_PATH} but not approved yet: {}", shown(&waiting)));
+            }
         }
         Err(ManifestError::Unreadable(why) | ManifestError::Invalid(why)) => {
-            format!("{MANIFEST_PATH} could not be read: {why}")
+            lines.push(format!("{MANIFEST_PATH} could not be read: {why}"));
         }
-    };
+    }
 
-    let mut lines = vec![state, asked];
     lines.extend(HOW_TO.iter().map(|line| line.to_string()));
     lines.join("\n")
 }

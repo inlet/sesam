@@ -48,20 +48,52 @@ fn env_file_references_reach_the_command() {
 }
 
 #[test]
-fn existing_environment_wins_over_the_env_file() {
+fn env_file_wins_over_the_existing_environment() {
+    // As the real op does: environment files take precedence over the
+    // shell, and the last file wins among files.
     let sb = Sandbox::new();
     let project = sb.loaded_project("bleep");
-    write_env(&project, "PLAIN=from-file\nOTHER=from-file\n");
+    write_env(&project, "PLAIN=from-file\nOTHER=from-file\nTOKEN=op://Private/Cloudflare API/token\n");
+    fs::write(project.join(".env.local"), "OTHER=from-local\n").unwrap();
 
     let mut cmd = op_run(
         &sb,
         &project,
-        &["--env-file", ".env", "--no-masking", "--", "sh", "-c", "printf '%s|%s|%s' \"$PLAIN\" \"$OTHER\" \"$DIRECT\""],
+        &[
+            "--env-file", ".env", "--env-file=.env.local", "--no-masking", "--", "sh", "-c",
+            "printf '%s|%s|%s|%s|%s' \"$PLAIN\" \"$OTHER\" \"$TOKEN\" \"$DIRECT\" \"$UNTOUCHED\"",
+        ],
     );
-    // A reference that is already in the environment is resolved as well.
-    cmd.env("PLAIN", "from-env").env("DIRECT", TOKEN_REF);
+    // A stale plain value in the session must not hide the file's reference,
+    // and a reference that is only in the environment is resolved as well.
+    cmd.env("PLAIN", "from-env").env("TOKEN", "stale").env("DIRECT", TOKEN_REF).env("UNTOUCHED", "kept");
     let out = output(cmd);
-    assert_eq!(stdout(&out), "from-env|from-file|tok-123", "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "from-file|from-local|tok-123|tok-123|kept", "stderr: {}", stderr(&out));
+}
+
+#[test]
+fn a_finished_command_with_a_background_child_can_still_be_terminated() {
+    use std::os::unix::process::ExitStatusExt;
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
+
+    // The command itself ends at once, but leaves a child holding its output.
+    let mut cmd = op_run(&sb, &project, &["--env-file=.env", "--", "sh", "-c", "sleep 6 & echo started"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    assert_eq!(first, "started\n");
+    std::thread::sleep(Duration::from_millis(400));
+
+    // SAFETY: sending a signal to our own child.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let asked = std::time::Instant::now();
+    let status = child.wait().unwrap();
+
+    assert!(asked.elapsed() < Duration::from_secs(2), "still running {:?} after SIGTERM", asked.elapsed());
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
 }
 
 #[test]

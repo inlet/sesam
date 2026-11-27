@@ -176,3 +176,68 @@ fn usage_and_version() {
     assert_eq!(unknown.status.code(), Some(64));
     assert!(stderr(&unknown).contains("usage"), "{}", stderr(&unknown));
 }
+
+#[test]
+fn unlock_through_the_binary_in_a_terminal() {
+    // The whole path the owner takes: the real terminal console, the real
+    // op as the binary finds it, the background process, and an agent's
+    // check afterwards. `script` gives the command a terminal.
+    use support::{write_manifest, APP_STORE_ENTRY, TOKEN_REF};
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let project = sb.git_project("bleep");
+    write_manifest(&project, &[TOKEN_REF, APP_STORE_ENTRY]);
+
+    let mut cmd = sb.command("/usr/bin/script");
+    cmd.args(["-q", "/dev/null"])
+        .arg(sb.bin.join("sesam"))
+        .args(["unlock", "--for", "1h"])
+        .current_dir(&project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("run script");
+
+    // Collect what appears on the terminal while the command runs.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let collector = {
+        use std::io::Read;
+        let seen = std::sync::Arc::clone(&seen);
+        let mut screen = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            while let Ok(count) = screen.read(&mut buffer) {
+                if count == 0 {
+                    break;
+                }
+                seen.lock().unwrap().extend_from_slice(&buffer[..count]);
+            }
+        })
+    };
+    let on_screen = || String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let wait_until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "no {what} within 20 seconds:\n{}", on_screen());
+            sleep(Duration::from_millis(50));
+        }
+    };
+
+    // Answer the question only once it has been asked, as a person would.
+    let mut keyboard = child.stdin.take().unwrap();
+    wait_until("question", &mut || on_screen().contains("Approve? [y/n]"));
+    {
+        use std::io::Write;
+        keyboard.write_all(b"y\n").unwrap();
+        keyboard.flush().unwrap();
+    }
+    wait_until("end of the command", &mut || child.try_wait().unwrap().is_some());
+    drop(keyboard);
+    collector.join().unwrap();
+    let text = on_screen();
+
+    assert!(text.contains("bleep  2 secrets, 2 new:"), "{text}");
+    assert!(text.contains("Unlocked until "), "{text}");
+    assert_eq!(sesam(&sb, &project, true, &["check"]).status.code(), Some(0));
+    assert_eq!(sb.stub_calls()[0], "vault list --format json");
+}

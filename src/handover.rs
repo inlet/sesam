@@ -30,12 +30,21 @@ fn find(also_not: Option<&Path>) -> Option<PathBuf> {
         }
     }
 
+    let myself = env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    let path = env::var_os("PATH")?;
+    choose(&path, myself.as_deref(), also_not)
+}
+
+/// The first executable `op` on `path` that leads neither to this program
+/// (`myself`, already resolved) nor to `also_not`.
+fn choose(path: &std::ffi::OsStr, myself: Option<&Path>, also_not: Option<&Path>) -> Option<PathBuf> {
     // sesam's own `op` is a link to this executable; resolving both sides
     // tells them apart from the real one whatever the link is called.
-    let myself = env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    // Without knowing itself it could pick its own link and hand over to
+    // itself for ever, so then it picks nothing.
+    let myself = Some(myself?.to_path_buf());
     let also_not = also_not.and_then(|p| p.canonicalize().ok());
-    let path = env::var_os("PATH")?;
-    for dir in env::split_paths(&path) {
+    for dir in env::split_paths(path) {
         let candidate = dir.join("op");
         if !is_executable(&candidate) {
             continue;
@@ -67,4 +76,52 @@ pub fn hand_over(args: Vec<OsString>) -> ! {
     let error = Command::new(&op).arg0("op").args(args).exec();
     eprintln!("sesam: real op at {} could not be started: {error}", op.display());
     exit(126);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// Two directories that each hold an executable `op`, and their PATH.
+    fn two_ops() -> (tempfile::TempDir, PathBuf, PathBuf, OsString) {
+        let dir = tempfile::Builder::new().prefix("sesam").tempdir_in("/tmp").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut ops = Vec::new();
+        for name in ["first", "second"] {
+            fs::create_dir(root.join(name)).unwrap();
+            let op = root.join(name).join("op");
+            fs::write(&op, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
+            ops.push(op);
+        }
+        let path = env::join_paths([root.join("first"), root.join("second")]).unwrap();
+        (dir, ops.remove(0), ops.remove(0), path)
+    }
+
+    #[test]
+    fn the_first_op_that_is_not_this_program_is_chosen() {
+        let (_dir, first, second, path) = two_ops();
+        let elsewhere = PathBuf::from("/usr/bin/true");
+
+        assert_eq!(choose(&path, Some(&elsewhere), None), Some(first.clone()));
+        assert_eq!(choose(&path, Some(&first), None), Some(second.clone()));
+        assert_eq!(choose(&path, Some(&elsewhere), Some(&first)), Some(second.clone()));
+        assert_eq!(choose(&path, Some(&first), Some(&second)), None);
+    }
+
+    #[test]
+    fn without_knowing_itself_nothing_is_chosen() {
+        // If this program cannot tell which `op` is its own link, picking
+        // one could pick itself, and the hand-over would never end.
+        let (_dir, _first, _second, path) = two_ops();
+        assert_eq!(choose(&path, None, None), None);
+    }
+
+    #[test]
+    fn what_cannot_be_run_is_passed_over() {
+        let (_dir, first, second, path) = two_ops();
+        fs::set_permissions(&first, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(choose(&path, Some(Path::new("/usr/bin/true")), None), Some(second));
+    }
 }

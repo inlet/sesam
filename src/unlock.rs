@@ -37,8 +37,33 @@ pub struct UnlockOpts {
     pub real_op: Option<PathBuf>,
 }
 
+/// Everything unlock shows comes partly from files an agent can write: the
+/// manifests and the reasons in the log. A control character in them could
+/// rewrite the very lines the owner reads before approving, so none reaches
+/// the terminal.
+struct Printable<'a>(&'a mut dyn Console);
+
+fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { char::REPLACEMENT_CHARACTER } else { c }).collect()
+}
+
+impl Console for Printable<'_> {
+    fn is_terminal(&self) -> bool {
+        self.0.is_terminal()
+    }
+
+    fn say(&mut self, line: &str) {
+        self.0.say(&printable(line));
+    }
+
+    fn ask(&mut self, question: &str) -> bool {
+        self.0.ask(&printable(question))
+    }
+}
+
 /// Run the unlock conversation and return the exit code.
 pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
+    let console: &mut dyn Console = &mut Printable(console);
     // An agent must never be able to bring up the 1Password dialog.
     if opts.inside_claude_code {
         console.say("sesam: unlock must be run by the owner, outside Claude Code.");
@@ -179,6 +204,11 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     }
 
     if wanted.is_empty() {
+        // Nothing is approved any more. Whatever an earlier unlock still
+        // holds must go too: the owner has just taken it away.
+        if client::request(paths, &Request::Status).is_ok() {
+            let _ = client::request(paths, &Request::Lock);
+        }
         console.say("Nothing to unlock.");
         return 0;
     }

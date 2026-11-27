@@ -102,8 +102,10 @@ Unlocked until 11:00
 - `sesam status` shows whether sesam is unlocked, until when, and for which
   projects.
 - `sesam lock` wipes everything at once. A reboot does the same.
-- `sesam log` shows what was asked, by which session and why. Useful filters:
-  `--refused`, `--project <name>`, `--since 12h`.
+- `sesam log` shows what was asked, for which project and why. Useful
+  filters: `--refused`, `--project <name>`, `--since 12h`. The log file itself
+  (`~/.local/state/sesam/log.jsonl`) also holds the session, the directory
+  and the requesting processes.
 
 The values live in the memory of a background process that `sesam unlock`
 starts and that stops by itself at the end of the unlock. Nothing of them is
@@ -131,7 +133,14 @@ SESAM_REASON="build the key reference" op item get "App Store Connect" --format 
   none.
 - `op item get` returns the item's id and its vault, never a field.
 - `op run` replaces the values in the command's output with
-  `<concealed by sesam>` unless `--no-masking` is given.
+  `<concealed by sesam>` unless `--no-masking` is given. As with the real
+  `op`, an env file wins over what is already in the environment, and the
+  last env file wins.
+- A program an agent starts where Claude Code's environment does not reach,
+  such as another terminal with `hc run`, does not carry Claude Code's mark.
+  The agent starts it as `env SESAM_AGENT=1 SESAM_REASON="..." <command>`,
+  and sesam answers its `op` calls as well. The session-start text tells the
+  agent so.
 - `sesam check` says whether the project's secrets are available right now.
   Run it before a script that needs secrets: some scripts swallow a failed
   `op read` and carry on without the secret.
@@ -162,8 +171,12 @@ secret it adds the entry to `.claude/vault.json`; you see it at your next
 - If sesam's `op` in `~/.local/bin` is removed or damaged, your own `op`
   stops working until you repair or remove it. The real one stays reachable
   by its full path.
+- A program an agent starts in another terminal without the `SESAM_AGENT=1`
+  mark reaches the real `op` and opens a dialog there.
 - A command you run yourself from inside a Claude Code session (the `!`
-  prefix) counts as inside Claude Code and is answered by sesam.
+  prefix) counts as inside Claude Code and is answered by sesam. The same
+  goes for a terminal of your own that inherited `CLAUDECODE`, for example
+  from a terminal multiplexer that was started inside a session.
 - The list of approved entries can be edited by anything that runs as you,
   including an agent. `sesam unlock` always shows the number of entries per
   project, so a jump is visible.

@@ -77,3 +77,22 @@ fn inside_claude_code_never_runs_the_real_op() {
     assert_eq!(out.status.code(), Some(64));
     assert!(sb.stub_calls().is_empty(), "the real op was run: {:?}", sb.stub_calls());
 }
+
+#[test]
+fn the_agent_marker_counts_as_inside_an_agent_session() {
+    // A program an agent starts outside Claude Code's own shell (another
+    // terminal) does not carry CLAUDECODE; SESAM_AGENT marks it instead.
+    let sb = Sandbox::new();
+    let mut cmd = sb.op();
+    cmd.args(["whoami"]).env("SESAM_AGENT", "1");
+    let out = run_with_stdin(cmd, b"");
+
+    assert_eq!(out.status.code(), Some(64));
+    assert!(sb.stub_calls().is_empty(), "the real op was run: {:?}", sb.stub_calls());
+
+    // And such a call must say why, like any agent's shell command.
+    let mut cmd = sb.op();
+    cmd.args(["read", "op://Private/A/token"]).env("SESAM_AGENT", "1");
+    assert_eq!(run_with_stdin(cmd, b"").status.code(), Some(65));
+    assert!(sb.stub_calls().is_empty());
+}

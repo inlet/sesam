@@ -224,15 +224,30 @@ pub fn fetch(op: &Path, wanted: &[Wanted]) -> Result<Fetched, FetchError> {
             };
 
             if entry.is_whole_item() {
+                let fields = raw.fields();
+                if fields.is_empty() && raw.files.is_empty() {
+                    // An item with nothing in it, or an answer from op in a
+                    // shape this program does not know. Either way the owner
+                    // must hear it now, not an agent in the middle of the night.
+                    problem("no field or file was found in op's answer for this item".to_string());
+                    continue;
+                }
                 let item = &mut secrets.items[at];
                 item.whole = true;
-                item.fields = raw.fields();
+                item.fields = fields;
                 item.files.clear();
                 for file in &raw.files {
                     let section_id = file.section.as_ref().and_then(|section| section.id.clone());
-                    let section = section_id.as_ref().map(|id| format!("{id}/")).unwrap_or_default();
-                    let reference = format!("op://{}/{}/{section}{}", raw.vault.id, raw.id, file.name);
-                    match reader.read(&reference) {
+                    let plain = format!("op://{}/{}/{}", raw.vault.id, raw.id, file.name);
+                    // A file in a section is named with it; when op does not
+                    // take that, try the file's name alone.
+                    let read = match &section_id {
+                        Some(section) => reader
+                            .read(&format!("op://{}/{}/{section}/{}", raw.vault.id, raw.id, file.name))
+                            .or_else(|first| reader.read(&plain).map_err(|_| first)),
+                        None => reader.read(&plain),
+                    };
+                    match read {
                         Ok(content) => item.files.push(File {
                             id: file.id.clone(),
                             name: file.name.clone(),

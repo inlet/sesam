@@ -240,3 +240,39 @@ fn nothing_wanted_means_nothing_is_run() {
     assert!(fetched.projects.is_empty());
     assert!(sb.stub_calls().is_empty());
 }
+
+#[test]
+fn a_whole_item_that_yields_nothing_is_a_problem() {
+    // If op's answer has another shape than expected, nothing is found in
+    // it. That must be said, not loaded as an empty item.
+    let sb = Sandbox::new();
+    item(
+        &sb,
+        &["Odd"],
+        r#"{"id": "itm9", "title": "Odd", "vault": {"id": "vlt1", "name": "Private"},
+            "details": {"fields": [{"id": "x", "label": "token", "value": "tok-123"}]}}"#,
+    );
+    item(&sb, &["Cloudflare API"], CLOUDFLARE);
+
+    let fetched = fetch(&op(&sb), &[wanted("p1", &["op://Private/Odd", "op://Private/Cloudflare API/token"])]).unwrap();
+
+    assert_eq!(fetched.problems.len(), 1, "{:?}", fetched.problems);
+    assert_eq!(fetched.problems[0].entry, "op://Private/Odd");
+    assert!(fetched.problems[0].message.contains("no field"), "{}", fetched.problems[0].message);
+    assert_eq!(fetched.projects["p1"].items.len(), 1);
+    assert_eq!(value(&fetched, "p1", "op://Private/Cloudflare API/token"), Some(b"tok-123".to_vec()));
+}
+
+#[test]
+fn a_file_is_read_without_its_section_when_that_fails() {
+    let sb = Sandbox::new();
+    item(&sb, &["App Store Connect"], APP_STORE);
+    readable(&sb, "op://vlt1/itm2/AuthKey_ABC.p8", b"key");
+    // Only the reference without the section works for this file.
+    readable(&sb, "op://vlt1/itm2/notes.txt", b"abc");
+
+    let fetched = fetch(&op(&sb), &[wanted("p1", &["op://Private/App Store Connect"])]).unwrap();
+
+    assert_eq!(fetched.problems, []);
+    assert_eq!(value(&fetched, "p1", "op://vlt1/itm2/API/notes.txt"), Some(b"abc".to_vec()));
+}
