@@ -11,6 +11,7 @@ pub mod paths;
 pub mod project;
 pub mod reference;
 pub mod store;
+pub mod vault;
 
 /// True when this process was started by Claude Code: a Bash tool command, a
 /// hook, or an MCP server. Claude Code sets `CLAUDECODE=1` on all of them.
