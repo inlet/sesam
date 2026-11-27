@@ -4,6 +4,7 @@
 
 pub mod cli;
 pub mod handover;
+pub mod reference;
 
 /// True when this process was started by Claude Code: a Bash tool command, a
 /// hook, or an MCP server. Claude Code sets `CLAUDECODE=1` on all of them.
