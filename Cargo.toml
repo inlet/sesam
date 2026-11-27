@@ -1,0 +1,25 @@
+[package]
+name = "sesam"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "Answers op calls inside Claude Code from memory, so agent sessions never open a 1Password dialog"
+publish = false
+
+# Resolver 3 picks dependency versions that build on rust-version.
+resolver = "3"
+
+[dependencies]
+base64 = "0.22"
+lexopt = "0.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+panic = "abort"
+strip = true

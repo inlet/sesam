@@ -1,0 +1,79 @@
+//! Outside Claude Code, `op` must behave exactly like the real `op`.
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use support::{run_with_stdin, stderr, stdout, Sandbox};
+
+#[test]
+fn outside_claude_code_runs_the_real_op_with_same_args_stdin_env_and_status() {
+    let sb = Sandbox::new();
+    let mut cmd = sb.op();
+    cmd.args(["read", "op://a/b/c"])
+        .env("FAKE_OP_ECHO", "1")
+        .env("HANDOVER_PROBE", "x")
+        .env("FAKE_OP_EXIT", "3");
+    let out = run_with_stdin(cmd, b"hello");
+
+    assert_eq!(stdout(&out), "args=read op://a/b/c\nvar=x\nhello");
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(sb.stub_calls(), ["read op://a/b/c"]);
+}
+
+#[test]
+fn hand_over_needs_no_sesam_files() {
+    let sb = Sandbox::new();
+    let locked = sb.dir.path().join("locked-home");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut cmd = sb.op();
+    cmd.arg("whoami")
+        .env("SESAM_HOME", sb.dir.path().join("does/not/exist"))
+        .env("HOME", &locked)
+        .env("FAKE_OP_ECHO", "1");
+    let out = run_with_stdin(cmd, b"");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "args=whoami\nvar=\n");
+}
+
+#[test]
+fn path_search_skips_itself() {
+    let sb = Sandbox::new();
+    let mut cmd = sb.op();
+    cmd.arg("vault")
+        .env_remove("SESAM_REAL_OP")
+        .env("PATH", format!("{}:{}", sb.bin.display(), sb.realbin.display()))
+        .env("FAKE_OP_ECHO", "1");
+    let out = run_with_stdin(cmd, b"");
+
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "args=vault\nvar=\n");
+}
+
+#[test]
+fn no_real_op_exits_127() {
+    let sb = Sandbox::new();
+    let mut cmd = sb.op();
+    cmd.arg("vault")
+        .env_remove("SESAM_REAL_OP")
+        .env("PATH", sb.bin.display().to_string());
+    let out = run_with_stdin(cmd, b"");
+
+    assert_eq!(out.status.code(), Some(127));
+    assert_eq!(stderr(&out), "sesam: real op not found\n");
+}
+
+#[test]
+fn inside_claude_code_never_runs_the_real_op() {
+    let sb = Sandbox::new();
+    let mut cmd = sb.op();
+    cmd.args(["whoami"]).env("CLAUDECODE", "1");
+    let out = run_with_stdin(cmd, b"");
+
+    assert_eq!(out.status.code(), Some(64));
+    assert!(sb.stub_calls().is_empty(), "the real op was run: {:?}", sb.stub_calls());
+}
