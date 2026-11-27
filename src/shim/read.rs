@@ -1,12 +1,11 @@
 //! `op read [-n] [-o <file>] <reference>`
 
-use super::{refuse, resolve, unsupported, Context};
+use super::{refuse, resolve, unsupported, write_private_file, Context};
 use crate::protocol::Code;
 use crate::reference::Reference;
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub fn read(ctx: &Context, args: &[OsString]) -> i32 {
     let mut no_newline = false;
@@ -61,10 +60,3 @@ pub fn read(ctx: &Context, args: &[OsString]) -> i32 {
     }
 }
 
-/// The value alone, in a file only the owner can read.
-fn write_private_file(file: &Path, value: &[u8]) -> std::io::Result<()> {
-    let mut handle = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file)?;
-    // An existing file keeps its old mode on open; make it private anyway.
-    handle.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    handle.write_all(value)
-}

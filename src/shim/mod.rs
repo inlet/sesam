@@ -1,6 +1,7 @@
 //! `op` inside Claude Code. The real `op` is never run from here: a call is
 //! answered from the background process or refused at once.
 
+pub mod inject;
 pub mod item;
 pub mod mask;
 pub mod read;
@@ -180,6 +181,18 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
     code.exit_code()
 }
 
+/// Write a value, or text that holds values, to a file only the owner can
+/// read.
+fn write_private_file(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut handle = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file)?;
+    // An existing file keeps its old mode on open; make it private anyway.
+    handle.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    handle.write_all(bytes)
+}
+
 /// Refuse a command, or a form of a command, that sesam does not answer.
 pub fn unsupported(words: &str) -> i32 {
     refuse(Code::Unsupported, None, Some(words))
@@ -194,6 +207,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
             0
         }
         Some("read") => read::read(&Context::from_env(), &args[1..]),
+        Some("inject") => inject::inject(&Context::from_env(), &args[1..]),
         Some("item") => item::item(&Context::from_env(), &args[1..]),
         Some("run") => run::run(&Context::from_env(), &args[1..]),
         _ => unsupported(&command_words(&args)),
