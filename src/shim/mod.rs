@@ -2,7 +2,9 @@
 //! answered from the background process or refused at once.
 
 pub mod item;
+pub mod mask;
 pub mod read;
+pub mod run;
 
 use crate::client;
 use crate::log::{self, Event};
@@ -193,6 +195,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         }
         Some("read") => read::read(&Context::from_env(), &args[1..]),
         Some("item") => item::item(&Context::from_env(), &args[1..]),
+        Some("run") => run::run(&Context::from_env(), &args[1..]),
         _ => unsupported(&command_words(&args)),
     }
 }

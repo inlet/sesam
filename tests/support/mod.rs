@@ -182,7 +182,7 @@ impl Sandbox {
     /// A git project whose manifest asks for the fixture's entries.
     pub fn project_with_manifest(&self, name: &str) -> PathBuf {
         let root = self.git_project(name);
-        write_manifest(&root, &[TOKEN_REF, BLOB_REF, "op://Private/App Store Connect"]);
+        write_manifest(&root, &[TOKEN_REF, BLOB_REF, NUL_REF, "op://Private/App Store Connect"]);
         root
     }
 
@@ -232,6 +232,8 @@ pub const TOKEN_REF: &str = "op://Private/Cloudflare API/token";
 pub const TOKEN_VALUE: &str = "tok-123";
 pub const BLOB_REF: &str = "op://Private/Cloudflare API/blob";
 pub const BLOB_VALUE: &[u8] = b"a\nb\n\xff";
+/// A value with a NUL byte in it, which no environment variable can hold.
+pub const NUL_REF: &str = "op://Private/Cloudflare API/nul";
 pub const KEY_FILE_VALUE: &str = "-----BEGIN PRIVATE KEY-----\nabc\n";
 
 /// What one project may use in most tests: two field entries of the item
@@ -258,6 +260,7 @@ pub fn fixture_secrets() -> ProjectSecrets {
                 exact: vec![
                     Exact { key: "token".to_string(), value: secret(TOKEN_VALUE) },
                     Exact { key: "blob".to_string(), value: Secret::new(BLOB_VALUE.to_vec()) },
+                    Exact { key: "nul".to_string(), value: Secret::new(b"a\0b".to_vec()) },
                 ],
             },
             Item {

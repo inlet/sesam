@@ -37,7 +37,7 @@ fn load_then_resolve_returns_the_values() {
     assert_eq!(answer, Ok(Response::Values { values: vec![secret(TOKEN_VALUE), secret("patrick")] }));
 
     let (_, _, projects) = status(&sb);
-    assert_eq!(projects, [ProjectStatus { id: "p1".into(), name: "bleep".into(), entries: 3 }]);
+    assert_eq!(projects, [ProjectStatus { id: "p1".into(), name: "bleep".into(), entries: 4 }]);
 }
 
 #[test]
