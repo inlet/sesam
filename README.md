@@ -185,8 +185,3 @@ secret it adds the entry to `.claude/vault.json`; you see it at your next
 - Variables inside a reference in an env file (`op://$VAULT/...`) are not
   expanded by `op run`.
 - sesam uses the 1Password account that `op` picks by default.
-
-## Design
-
-The design and the reasons behind it are in
-[docs/superpowers/specs/2026-11-27-sesam-design.md](docs/superpowers/specs/2026-11-27-sesam-design.md).

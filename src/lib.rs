@@ -1,6 +1,6 @@
 //! sesam holds approved 1Password secrets in memory for a limited time and
 //! answers `op` calls made inside Claude Code, so an agent session never
-//! opens a 1Password dialog. See docs/superpowers/specs for the design.
+//! opens a 1Password dialog.
 
 pub mod cli;
 pub mod client;
