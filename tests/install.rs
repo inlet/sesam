@@ -404,3 +404,22 @@ fn install_gives_other_agents_a_skill_and_uninstall_takes_it_away() {
     assert!(!skill_dir(&sb).exists());
     assert!(someone_elses.exists());
 }
+
+#[test]
+fn a_reinstall_does_not_promise_a_hook_or_backup_it_will_not_make() {
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    let mut first = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut first), 0, "{}", first.text());
+    let backup = sb.home.join(".claude/settings.json.sesam-backup");
+    let backup_before = fs::read_to_string(&backup).unwrap();
+
+    let mut again = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut again), 0, "{}", again.text());
+
+    let text = again.text();
+    assert!(!text.contains("SessionStart hook to"), "{text}");
+    assert!(!text.contains("sesam-backup"), "{text}");
+    assert!(text.contains("\n  keep  the SessionStart hook in ~/.claude/settings.json (already there)\n"), "{text}");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), backup_before);
+}

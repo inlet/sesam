@@ -226,10 +226,15 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     console.say("sesam will:");
     console.say(&format!("  copy  {} to ~/.local/bin/sesam", opts.exe.display()));
     console.say("  link  ~/.local/bin/op to sesam");
-    console.say(&format!(
-        "  add   a SessionStart hook to ~/.claude/settings.json ({})",
-        if original_text.is_some() { "copy kept as settings.json.sesam-backup" } else { "a new file" }
-    ));
+    if already_hooked {
+        // Nothing is written to the settings then, and no backup is made.
+        console.say("  keep  the SessionStart hook in ~/.claude/settings.json (already there)");
+    } else {
+        console.say(&format!(
+            "  add   a SessionStart hook to ~/.claude/settings.json ({})",
+            if original_text.is_some() { "copy kept as settings.json.sesam-backup" } else { "a new file" }
+        ));
+    }
     console.say("  add   a skill for other agents in ~/.agents/skills/sesam");
     console.say(&format!(
         "From then on every `op` call passes through sesam. Outside an agent session it hands over to {}.",
