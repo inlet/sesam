@@ -208,6 +208,7 @@ fn codes_have_distinct_exit_codes() {
         (Code::Internal, 70, "internal"),
         (Code::Expired, 75, "expired"),
         (Code::NotApproved, 77, "not_approved"),
+        (Code::Sandboxed, 78, "sandboxed"),
     ];
     assert_eq!(Code::ALL.len(), expected.len());
     for (code, exit, word) in expected {

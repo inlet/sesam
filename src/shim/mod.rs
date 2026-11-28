@@ -193,6 +193,11 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
                  Available: read, run, inject, item get --format json."
             )
         }
+        Code::Sandboxed => "this command runs in a sandbox that does not let it reach sesam. \
+             Do not retry inside the sandbox: ask to run the command outside it. \
+             The owner can allow it for good; for Codex: network_access = true under \
+             [sandbox_workspace_write] in ~/.codex/config.toml."
+            .to_string(),
         Code::Internal => detail.unwrap_or("something went wrong").to_string(),
     };
     eprintln!("sesam: {}: {text}", code.as_str());

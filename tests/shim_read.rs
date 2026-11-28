@@ -317,3 +317,25 @@ fn a_project_with_its_manifest_in_the_old_place_is_served() {
     let out = op(&sb, &project, Some("old place"), &["read", TOKEN_REF]);
     assert_eq!(stdout(&out), "tok-123\n", "stderr: {}", stderr(&out));
 }
+
+/// What Codex's sandbox does to a shell command: no Unix socket connects.
+const NO_SOCKETS: &str = "(version 1)(allow default)(deny network-outbound (remote unix-socket))";
+
+#[test]
+fn a_sandbox_that_blocks_sesam_is_named_and_not_taken_for_locked() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    let mut cmd = sb.command("/usr/bin/sandbox-exec");
+    cmd.args(["-p", NO_SOCKETS])
+        .arg(sb.bin.join("op"))
+        .args(["read", TOKEN_REF])
+        .current_dir(&project)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy");
+    let out = cmd.output().unwrap();
+
+    assert_eq!(out.status.code(), Some(78), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).starts_with("sesam: sandboxed: "), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+}
