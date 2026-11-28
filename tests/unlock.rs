@@ -51,16 +51,16 @@ fn is_unlocked_line(line: &str) -> bool {
 }
 
 #[test]
-fn refuses_inside_claude_code_and_without_terminal_before_touching_op() {
+fn refuses_in_agent_session_and_without_terminal_before_touching_op() {
     let sb = Sandbox::new();
     sb.stub_usual_items();
     let root = project(&sb, "bleep");
 
     let mut inside = sb.unlock_opts(&root, HOUR);
-    inside.inside_claude_code = true;
+    inside.in_agent_session = true;
     let mut console = ScriptedConsole::answering(&[]);
     assert_eq!(sesam::unlock::run(&sb.paths(), &inside, &mut console), 64);
-    assert_eq!(console.lines, ["sesam: unlock must be run by the owner, outside Claude Code."]);
+    assert_eq!(console.lines, ["sesam: unlock must be run by the owner, outside an agent session."]);
 
     let mut console = ScriptedConsole::answering(&[]);
     console.terminal = false;
@@ -230,8 +230,8 @@ fn malformed_manifest_in_one_checkout_does_not_stop_unlock() {
     sb.stub_usual_items();
     let bravo = project(&sb, "bravo");
     let alpha = sb.git_project("alpha");
-    std::fs::create_dir_all(alpha.join(".claude")).unwrap();
-    std::fs::write(alpha.join(".claude/vault.json"), "{nope").unwrap();
+    std::fs::create_dir_all(alpha.join(".agents")).unwrap();
+    std::fs::write(alpha.join(".agents/vault.json"), "{nope").unwrap();
     // alpha is known and had an entry approved before its manifest broke.
     let mut store = Store::default();
     store.remember(&sesam::project::locate(&alpha).unwrap());
@@ -372,9 +372,9 @@ fn control_characters_cannot_disguise_what_is_approved() {
     let root = sb.git_project("bleep");
     // An entry that tries to rewrite the line the owner reads.
     let sneaky = "op://Private/App Store Connect\u{1b}[2K\rop://Private/Harmless/x";
-    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::create_dir_all(root.join(".agents")).unwrap();
     std::fs::write(
-        root.join(".claude/vault.json"),
+        root.join(".agents/vault.json"),
         serde_json::json!({ "secrets": [TOKEN_REF, sneaky] }).to_string(),
     )
     .unwrap();
@@ -401,4 +401,42 @@ fn control_characters_cannot_disguise_what_is_approved() {
     assert!(console.lines.iter().any(|line| line.starts_with("  ! op://Private/App Store Connect")), "{}", console.text());
     assert!(console.lines.iter().any(|line| line.starts_with("    asked by an agent: \"a reason")), "{}", console.text());
     assert_eq!(approved(&sb, &root), [TOKEN_REF]);
+}
+
+#[test]
+fn a_manifest_in_the_old_place_is_used_and_the_owner_is_told_to_move_it() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = sb.git_project("bleep");
+    support::write_old_manifest(&root, &[TOKEN_REF]);
+
+    let (code, console) = unlock(&sb, &root, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert!(served(&sb, &root, TOKEN_REF));
+    let warning = console.lines.iter().find(|line| line.starts_with("  ! ")).expect("a warning line");
+    assert!(warning.contains(".claude/vault.json") && warning.contains(".agents/vault.json"), "{warning}");
+}
+
+#[test]
+fn a_project_an_agent_asked_from_is_offered_although_no_session_hook_saw_it() {
+    // Only Claude Code tells sesam about a project when a session starts.
+    // Any other agent's first, refused request must be enough.
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let asked = project(&sb, "asked");
+    let elsewhere = sb.git_project("elsewhere");
+
+    let mut codex = sb.op();
+    codex
+        .current_dir(&asked)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy")
+        .args(["read", TOKEN_REF]);
+    assert_eq!(codex.output().unwrap().status.code(), Some(69));
+
+    let (code, console) = unlock(&sb, &elsewhere, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert!(served(&sb, &asked, TOKEN_REF), "{}", console.text());
 }

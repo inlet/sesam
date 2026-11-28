@@ -17,6 +17,9 @@ pub enum Request {
     Status,
     /// Wipe everything and stop.
     Lock,
+    /// Write a request event to the log for a client that may not write
+    /// the log itself, such as a command in Codex's sandbox.
+    Record { event: crate::log::Event },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,10 +52,12 @@ pub enum Code {
     Internal,
     Expired,
     NotApproved,
+    /// The caller runs in a sandbox that does not let it reach sesam.
+    Sandboxed,
 }
 
 impl Code {
-    pub const ALL: [Code; 8] = [
+    pub const ALL: [Code; 9] = [
         Code::Unsupported,
         Code::NoReason,
         Code::NoManifest,
@@ -61,6 +66,7 @@ impl Code {
         Code::Internal,
         Code::Expired,
         Code::NotApproved,
+        Code::Sandboxed,
     ];
 
     pub fn exit_code(self) -> i32 {
@@ -73,6 +79,7 @@ impl Code {
             Code::Internal => 70,
             Code::Expired => 75,
             Code::NotApproved => 77,
+            Code::Sandboxed => 78,
         }
     }
 
@@ -86,6 +93,7 @@ impl Code {
             Code::Internal => "internal",
             Code::Expired => "expired",
             Code::NotApproved => "not_approved",
+            Code::Sandboxed => "sandboxed",
         }
     }
 }

@@ -1,4 +1,4 @@
-//! `op` inside Claude Code. The real `op` is never run from here: a call is
+//! `op` in an agent session. The real `op` is never run from here: a call is
 //! answered from the background process or refused at once.
 
 pub mod inject;
@@ -9,7 +9,7 @@ pub mod run;
 
 use crate::client;
 use crate::log::{self, Event};
-use crate::manifest::MANIFEST_PATH;
+use crate::manifest::{self, MANIFEST_PATH};
 use crate::paths::Paths;
 use crate::project::{self, Project};
 use crate::protocol::{Code, Request, Response};
@@ -37,6 +37,7 @@ pub struct Context {
     pub project: Option<Project>,
     pub reason: Option<String>,
     pub session: Option<String>,
+    pub agent: Option<crate::Agent>,
     pub origin: Origin,
 }
 
@@ -45,16 +46,27 @@ impl Context {
         let text = |name: &str| env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         // Claude Code marks commands run by its Bash tool and hooks; an MCP
-        // server it starts itself does not carry the mark. A program an
-        // agent marked itself (SESAM_AGENT) is an agent's command too.
+        // server it starts itself does not carry that mark and has nobody to
+        // give a reason. Every other agent's call, and a program an agent
+        // marked itself (SESAM_AGENT), is an agent's command.
         let set = |name: &str| env::var_os(name).is_some_and(|v| !v.is_empty());
-        let from_shell = set("CLAUDE_CODE_CHILD_SESSION") || set("SESAM_AGENT");
+        let agent = crate::Agent::from_env();
+        let started_by_claude = agent == Some(crate::Agent::ClaudeCode)
+            && !set("CLAUDE_CODE_CHILD_SESSION")
+            && !set("SESAM_AGENT");
+        let from_shell = !started_by_claude;
         Context {
             paths: Paths::from_env(),
             project: project::locate(&cwd),
             cwd,
             reason: text("SESAM_REASON"),
-            session: text("SESAM_SESSION"),
+            // Claude Code's hook exports SESAM_SESSION; Codex and pi pass
+            // their own session id to every shell command.
+            session: text("SESAM_SESSION")
+                .or_else(|| text("CODEX_SESSION_ID"))
+                .or_else(|| text("CODEX_THREAD_ID"))
+                .or_else(|| text("PI_SESSION_ID")),
+            agent,
             origin: if from_shell { Origin::Shell } else { Origin::Claude },
         }
     }
@@ -82,11 +94,11 @@ impl Context {
     /// A manifest in the main checkout or in the checkout this request
     /// comes from.
     fn has_manifest(&self, project: &Project) -> bool {
-        if project.root.join(MANIFEST_PATH).is_file() {
+        if manifest::file_in(&project.root).is_some() {
             return true;
         }
         for dir in self.cwd.ancestors() {
-            if dir.join(MANIFEST_PATH).is_file() {
+            if manifest::file_in(dir).is_some() {
                 return true;
             }
             // The top of this checkout: do not look further up.
@@ -104,21 +116,24 @@ impl Context {
             (None, Origin::Claude) => Some(STARTED_BY_CLAUDE.to_string()),
             (None, Origin::Shell) => None,
         };
-        log::append(
-            &self.paths,
-            &Event {
-                time: log::now(),
-                event: "request".to_string(),
-                project: self.project.as_ref().map(|project| project.name.clone()),
-                cwd: Some(self.cwd.to_string_lossy().into_owned()),
-                session: self.session.clone(),
-                kind: Some(kind.to_string()),
-                reference: Some(reference.to_string()),
-                reason,
-                outcome: Some(outcome.to_string()),
-                processes: log::ancestry(8),
-            },
-        );
+        let event = Event {
+            time: log::now(),
+            event: "request".to_string(),
+            project: self.project.as_ref().map(|project| project.name.clone()),
+            cwd: Some(self.cwd.to_string_lossy().into_owned()),
+            session: self.session.clone(),
+            agent: self.agent.map(|agent| agent.name().to_string()),
+            kind: Some(kind.to_string()),
+            reference: Some(reference.to_string()),
+            reason,
+            outcome: Some(outcome.to_string()),
+            processes: log::ancestry(8),
+        };
+        // In a sandbox that keeps this command out of sesam's folder, the
+        // background process writes the line instead.
+        if !log::append(&self.paths, &event) {
+            let _ = client::request(&self.paths, &Request::Record { event });
+        }
     }
 }
 
@@ -167,21 +182,24 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
             "the unlock has ended. Do not wait or retry; the owner must run 'sesam unlock'.".to_string()
         }
         Code::NotApproved => format!(
-            "{reference} is not approved for this project. Add it to .claude/vault.json; \
+            "{reference} is not approved for this project. Add it to {MANIFEST_PATH}; \
              the owner approves it at the next 'sesam unlock'."
         ),
         Code::NotFound => format!("{reference} does not exist in the approved item."),
-        Code::NoManifest => {
-            "this project has no .claude/vault.json, so no secrets are available here.".to_string()
-        }
+        Code::NoManifest => format!("this project has no {MANIFEST_PATH}, so no secrets are available here."),
         Code::NoReason => "say why you need this: SESAM_REASON=\"...\" <command>".to_string(),
         Code::Unsupported => {
             let words = detail.filter(|words| !words.is_empty()).map(|words| format!(" {words}")).unwrap_or_default();
             format!(
-                "'op{words}' is not available inside Claude Code. \
+                "'op{words}' is not available to agents. \
                  Available: read, run, inject, item get --format json."
             )
         }
+        Code::Sandboxed => "this command runs in a sandbox that does not let it reach sesam. \
+             Do not retry inside the sandbox: ask to run the command outside it. \
+             The owner can allow it for good; for Codex: network_access = true under \
+             [sandbox_workspace_write] in ~/.codex/config.toml."
+            .to_string(),
         Code::Internal => detail.unwrap_or("something went wrong").to_string(),
     };
     eprintln!("sesam: {}: {text}", code.as_str());
@@ -205,12 +223,12 @@ pub fn unsupported(words: &str) -> i32 {
     refuse(Code::Unsupported, None, Some(words))
 }
 
-/// Answer an `op` call made inside Claude Code and return the exit code.
+/// Answer an `op` call made by an agent and return the exit code.
 pub fn main(args: Vec<OsString>) -> i32 {
     let args = without_global_flags(args);
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--version") | Some("-v") => {
-            println!("sesam {} (answering for op inside Claude Code)", env!("CARGO_PKG_VERSION"));
+            println!("sesam {} (answering op for agents)", env!("CARGO_PKG_VERSION"));
             0
         }
         Some("read") => read::read(&Context::from_env(), &args[1..]),

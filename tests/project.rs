@@ -7,7 +7,7 @@ use sesam::paths::Paths;
 use sesam::project::{checkouts, locate};
 use std::fs;
 use std::path::PathBuf;
-use support::{write_manifest, Sandbox};
+use support::{write_manifest, write_old_manifest, Sandbox};
 
 #[test]
 fn worktree_and_main_checkout_are_one_project() {
@@ -52,6 +52,30 @@ fn outside_git_the_manifest_directory_is_the_project() {
 }
 
 #[test]
+fn outside_git_a_manifest_in_the_old_place_also_makes_a_project() {
+    let sb = Sandbox::new();
+    let dir = sb.home.join("plain");
+    fs::create_dir_all(dir.join("a")).unwrap();
+    write_old_manifest(&dir, &["op://v/i/f"]);
+
+    let project = locate(&dir.join("a")).expect("project");
+    assert_eq!(project.root, dir);
+}
+
+#[test]
+fn the_old_place_is_read_until_the_new_one_exists() {
+    let sb = Sandbox::new();
+    let dir = sb.home.join("m");
+    fs::create_dir_all(&dir).unwrap();
+
+    write_old_manifest(&dir, &["op://a/old/x"]);
+    assert_eq!(manifest::read(&dir), Ok(Some(Manifest { secrets: vec!["op://a/old/x".into()] })));
+
+    write_manifest(&dir, &["op://a/new/x"]);
+    assert_eq!(manifest::read(&dir), Ok(Some(Manifest { secrets: vec!["op://a/new/x".into()] })));
+}
+
+#[test]
 fn nothing_to_find_is_none() {
     let sb = Sandbox::new();
     assert_eq!(locate(&sb.home), None);
@@ -62,8 +86,8 @@ fn nothing_to_find_is_none() {
 fn manifest_states() {
     let sb = Sandbox::new();
     let dir = sb.home.join("m");
-    fs::create_dir_all(dir.join(".claude")).unwrap();
-    let file = dir.join(".claude/vault.json");
+    fs::create_dir_all(dir.join(".agents")).unwrap();
+    let file = dir.join(".agents/vault.json");
 
     assert_eq!(manifest::read(&dir), Ok(None));
 

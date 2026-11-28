@@ -14,10 +14,15 @@ use zeroize::Zeroizing;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Send one request and return the answer. `Err(Locked)` or `Err(Expired)`
-/// when no background process answers.
+/// when no background process answers, `Err(Sandboxed)` when the caller may
+/// not reach it.
 pub fn request(paths: &Paths, request: &Request) -> Result<Response, Code> {
-    let Ok(stream) = UnixStream::connect(paths.socket()) else {
-        return Err(why_nobody_answers(paths));
+    let stream = match UnixStream::connect(paths.socket()) {
+        Ok(stream) => stream,
+        // A sandbox (Codex's, for one) denies the connect itself; a missing
+        // or dead background process looks different.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Err(Code::Sandboxed),
+        Err(_) => return Err(why_nobody_answers(paths)),
     };
     // A background process that stops answering halfway counts as locked.
     exchange(stream, request).ok_or(Code::Locked)

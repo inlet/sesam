@@ -1,4 +1,4 @@
-//! Outside Claude Code, `op` is the owner's own command and must behave
+//! Outside an agent session, `op` is the owner's own command and must behave
 //! exactly as before sesam was installed. This module finds the real `op`
 //! and replaces the current process with it. It reads no sesam file, writes
 //! no log and opens no socket, so sesam's own state can never break it.

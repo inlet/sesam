@@ -158,6 +158,7 @@ starts with `sesam: <word>:`, and one of these exit codes:
 | 70 | `internal` | something else went wrong; the line says what |
 | 75 | `expired` | the unlock has ended |
 | 77 | `not_approved` | the reference is not approved for this project |
+| 78 | `sandboxed` | the agent's sandbox does not let the command reach sesam |
 
 When a call is refused, an agent should not wait or retry. It goes on with
 work that needs no secrets, and says so in its report. To ask for a new

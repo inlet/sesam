@@ -283,6 +283,13 @@ fn answer(shared: &Shared, request: Request) -> Response {
                 .collect(),
         },
         Request::Lock => Response::Ok,
+        // A client may only add what it would have written itself: a
+        // request, never an unlock, approval or lock.
+        Request::Record { event } if event.event == "request" => {
+            log::append(&shared.paths, &event);
+            Response::Ok
+        }
+        Request::Record { .. } => refused(Code::Internal, None),
     }
 }
 

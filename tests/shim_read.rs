@@ -137,7 +137,7 @@ fn unapproved_reference_exits_77_and_is_logged_with_its_reason() {
     assert_eq!(
         stderr(&out),
         format!(
-            "sesam: not_approved: {other} is not approved for this project. Add it to .claude/vault.json; \
+            "sesam: not_approved: {other} is not approved for this project. Add it to .agents/vault.json; \
              the owner approves it at the next 'sesam unlock'.\n"
         )
     );
@@ -169,7 +169,7 @@ fn project_without_manifest_exits_66() {
     assert_eq!(out.status.code(), Some(66));
     assert_eq!(
         stderr(&out),
-        "sesam: no_manifest: this project has no .claude/vault.json, so no secrets are available here.\n"
+        "sesam: no_manifest: this project has no .agents/vault.json, so no secrets are available here.\n"
     );
 }
 
@@ -229,7 +229,7 @@ fn other_commands_exit_64_and_name_what_is_available() {
     let whoami = op(&sb, &project, Some("try"), &["whoami"]);
     assert_eq!(
         stderr(&whoami),
-        format!("sesam: unsupported: 'op whoami' is not available inside Claude Code. {AVAILABLE}\n")
+        format!("sesam: unsupported: 'op whoami' is not available to agents. {AVAILABLE}\n")
     );
     // Arguments are never echoed back: they could hold a value.
     let edit = op(&sb, &project, Some("try"), &["item", "edit", "itm2", "password=hunter2"]);
@@ -238,7 +238,7 @@ fn other_commands_exit_64_and_name_what_is_available() {
 
     let version = op(&sb, &project, None, &["--version"]);
     assert_eq!(version.status.code(), Some(0));
-    assert!(stdout(&version).ends_with("(answering for op inside Claude Code)\n"));
+    assert!(stdout(&version).ends_with("(answering op for agents)\n"));
 }
 
 #[test]
@@ -277,4 +277,95 @@ fn a_served_request_is_logged_without_the_value() {
     assert_eq!(served.session.as_deref(), Some("abc-123"));
     assert_eq!(served.cwd.as_deref(), project.to_str());
     assert!(served.time > 0);
+}
+
+/// The environment an agent gives a command, the agent the log should name,
+/// and the session it should record.
+type AgentCase<'a> = (&'a [(&'a str, &'a str)], &'a str, Option<&'a str>);
+
+#[test]
+fn the_log_names_the_agent_and_its_session() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let cases: [AgentCase; 5] = [
+        (&[("CODEX_THREAD_ID", "thread-2"), ("CODEX_SESSION_ID", "codex-root")], "Codex", Some("codex-root")),
+        (&[("CODEX_THREAD_ID", "thread-only")], "Codex", Some("thread-only")),
+        (&[("PI_CODING_AGENT", "true"), ("PI_SESSION_ID", "pi-session")], "pi", Some("pi-session")),
+        (&[("OPENCODE", "1")], "OpenCode", None),
+        (
+            &[("CLAUDECODE", "1"), ("CLAUDE_CODE_CHILD_SESSION", "1"), ("SESAM_SESSION", "claude-session")],
+            "Claude Code",
+            Some("claude-session"),
+        ),
+    ];
+    for (env, agent, session) in cases {
+        let mut cmd = sb.op();
+        cmd.current_dir(&project).envs(env.iter().copied()).env("SESAM_REASON", "why").args(["read", TOKEN_REF]);
+        let out = cmd.output().unwrap();
+        assert_eq!(stdout(&out), "tok-123\n", "{agent}: {}", stderr(&out));
+
+        let events = log::read(&sb.paths());
+        let request = events.iter().rev().find(|e| e.event == "request").expect("a logged request");
+        assert_eq!(request.agent.as_deref(), Some(agent));
+        assert_eq!(request.session.as_deref(), session, "{agent}");
+    }
+}
+
+#[test]
+fn a_project_with_its_manifest_in_the_old_place_is_served() {
+    let sb = Sandbox::new();
+    let project = sb.git_project("bleep");
+    support::write_old_manifest(&project, &[TOKEN_REF]);
+    sb.load(support::HOUR, fixture(&sb.project_id(&project)));
+
+    let out = op(&sb, &project, Some("old place"), &["read", TOKEN_REF]);
+    assert_eq!(stdout(&out), "tok-123\n", "stderr: {}", stderr(&out));
+}
+
+/// What Codex's sandbox does to a shell command: no Unix socket connects.
+const NO_SOCKETS: &str = "(version 1)(allow default)(deny network-outbound (remote unix-socket))";
+
+#[test]
+fn a_sandbox_that_blocks_sesam_is_named_and_not_taken_for_locked() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    let mut cmd = sb.command("/usr/bin/sandbox-exec");
+    cmd.args(["-p", NO_SOCKETS])
+        .arg(sb.bin.join("op"))
+        .args(["read", TOKEN_REF])
+        .current_dir(&project)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy");
+    let out = cmd.output().unwrap();
+
+    assert_eq!(out.status.code(), Some(78), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).starts_with("sesam: sandboxed: "), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "");
+}
+
+#[test]
+fn a_sandbox_that_keeps_sesam_from_its_log_still_gets_the_request_logged() {
+    // Codex with network access: the socket is reachable, but the shell
+    // command may not write outside the workspace.
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let state_dir = sb.paths().state_dir;
+    let no_writes = format!("(version 1)(allow default)(deny file-write* (subpath {:?}))", state_dir.to_str().unwrap());
+
+    let mut cmd = sb.command("/usr/bin/sandbox-exec");
+    cmd.args(["-p", &no_writes])
+        .arg(sb.bin.join("op"))
+        .args(["read", TOKEN_REF])
+        .current_dir(&project)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy");
+    let out = cmd.output().unwrap();
+    assert_eq!(stdout(&out), "tok-123\n", "stderr: {}", stderr(&out));
+
+    let events = log::read(&sb.paths());
+    let request = events.iter().find(|e| e.event == "request").expect("the request was logged");
+    assert_eq!(request.outcome.as_deref(), Some("served"));
+    assert_eq!(request.reason.as_deref(), Some("deploy"));
+    assert_eq!(request.agent.as_deref(), Some("Codex"));
 }

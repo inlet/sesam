@@ -1,7 +1,7 @@
 //! Which project a directory belongs to. Access is granted per project, so
 //! every checkout and worktree of one repository must resolve to the same id.
 
-use crate::manifest::MANIFEST_PATH;
+use crate::manifest;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -33,7 +33,7 @@ pub fn locate(cwd: &Path) -> Option<Project> {
 
     // Outside git: the nearest directory that holds a manifest.
     let cwd = cwd.canonicalize().ok()?;
-    let root = cwd.ancestors().find(|dir| dir.join(MANIFEST_PATH).is_file())?.to_path_buf();
+    let root = cwd.ancestors().find(|dir| manifest::file_in(dir).is_some())?.to_path_buf();
     Some(Project { id: root.to_str()?.to_string(), name: name_of(&root), root })
 }
 
@@ -42,7 +42,7 @@ pub fn locate(cwd: &Path) -> Option<Project> {
 pub fn checkout_top(cwd: &Path) -> Option<PathBuf> {
     let cwd = cwd.canonicalize().ok()?;
     cwd.ancestors()
-        .find(|dir| dir.join(".git").exists() || dir.join(MANIFEST_PATH).is_file())
+        .find(|dir| dir.join(".git").exists() || manifest::file_in(dir).is_some())
         .map(Path::to_path_buf)
 }
 

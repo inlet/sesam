@@ -26,7 +26,7 @@ fn opts(sb: &Sandbox) -> InstallOpts {
     InstallOpts {
         home: sb.home.clone(),
         exe: PathBuf::from(SESAM_BIN),
-        inside_claude_code: false,
+        in_agent_session: false,
         real_op: Some(sb.realbin.join("op")),
         path: Some(format!("{}:{}", bin.display(), sb.realbin.display()).into()),
     }
@@ -50,7 +50,33 @@ fn our_entry(sb: &Sandbox) -> Value {
 }
 
 fn nothing_installed(sb: &Sandbox) -> bool {
-    !sb.home.join(".local/bin/sesam").exists() && fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err()
+    !sb.home.join(".local/bin/sesam").exists()
+        && fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err()
+        && !skill_dir(sb).exists()
+}
+
+/// Where agents other than Claude Code find sesam's skill.
+fn skill_dir(sb: &Sandbox) -> PathBuf {
+    sb.home.join(".agents/skills/sesam")
+}
+
+/// The `name` and `description` in a skill's front matter, which agents
+/// read to decide when to load it.
+fn front_matter(text: &str) -> (Option<String>, Option<String>) {
+    let mut lines = text.lines();
+    if lines.next() != Some("---") {
+        return (None, None);
+    }
+    let (mut name, mut description) = (None, None);
+    for line in lines.take_while(|line| *line != "---") {
+        if let Some(value) = line.strip_prefix("name: ") {
+            name = Some(value.trim().to_string());
+        }
+        if let Some(value) = line.strip_prefix("description: ") {
+            description = Some(value.trim().to_string());
+        }
+    }
+    (name, description)
 }
 
 #[test]
@@ -121,7 +147,7 @@ fn install_creates_binary_link_hook_and_backup() {
     assert!(text.starts_with("sesam will:\n  copy  "), "{text}");
     assert!(text.contains("\n  link  ~/.local/bin/op to sesam\n"), "{text}");
     assert!(text.contains("\n  add   a SessionStart hook to ~/.claude/settings.json (copy kept as settings.json.sesam-backup)\n"), "{text}");
-    assert!(text.contains(&format!("Outside Claude Code it hands over to {}.", sb.realbin.join("op").display())), "{text}");
+    assert!(text.contains(&format!("Outside an agent session it hands over to {}.", sb.realbin.join("op").display())), "{text}");
     assert_eq!(console.questions, ["Proceed? [y/n]"]);
 
     // Installing again is harmless and does not add a second hook.
@@ -150,9 +176,11 @@ fn installed_op_outside_claude_code_answers_like_the_real_op() {
 
     // The owner's own call: found through PATH, handed to the real op.
     let mut owner = Command::new(bin.join("op"));
+    for mark in sesam::MARKS {
+        owner.env_remove(mark);
+    }
     owner
         .args(["read", "op://a/b/c"])
-        .env_remove("CLAUDECODE")
         .env_remove("SESAM_REAL_OP")
         .env("PATH", &path)
         .env("FAKE_OP_ECHO", "1")
@@ -228,14 +256,14 @@ fn refuses_on_invalid_settings_json() {
 }
 
 #[test]
-fn refuses_inside_claude_code_and_without_a_terminal() {
+fn refuses_in_agent_session_and_without_a_terminal() {
     let sb = Sandbox::new();
 
     let mut inside = opts(&sb);
-    inside.inside_claude_code = true;
+    inside.in_agent_session = true;
     let mut console = ScriptedConsole::answering(&[]);
     assert_eq!(install(&inside, &mut console), 64);
-    assert_eq!(console.lines, ["sesam: install must be run by the owner, outside Claude Code."]);
+    assert_eq!(console.lines, ["sesam: install must be run by the owner, outside an agent session."]);
 
     let mut console = ScriptedConsole::answering(&[]);
     console.terminal = false;
@@ -251,7 +279,7 @@ fn refuses_inside_claude_code_and_without_a_terminal() {
     cmd.arg("install").env("CLAUDECODE", "1").stdin(Stdio::null());
     let out = cmd.output().unwrap();
     assert_eq!(out.status.code(), Some(64));
-    assert_eq!(stderr(&out), "sesam: install must be run by the owner, outside Claude Code.\n");
+    assert_eq!(stderr(&out), "sesam: install must be run by the owner, outside an agent session.\n");
     let mut cmd = sb.sesam();
     cmd.arg("uninstall").stdin(Stdio::null());
     assert_eq!(cmd.output().unwrap().status.code(), Some(64));
@@ -290,6 +318,7 @@ fn a_hand_over_that_does_not_work_is_undone() {
     assert_eq!(code, 70, "{}", console.text());
     assert!(console.lines.last().unwrap().starts_with("sesam: "), "{}", console.text());
     assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
+    assert!(!skill_dir(&sb).exists(), "the skill was left behind");
     let original: Value = serde_json::from_str(SETTINGS).unwrap();
     assert_eq!(settings(&sb), original);
 }
@@ -353,4 +382,44 @@ fn a_reinstall_that_fails_the_check_takes_the_link_out() {
     // it stays, and the message does not claim otherwise.
     assert!(!last.contains("hook"), "{last}");
     assert_eq!(settings(&sb)["hooks"]["SessionStart"][1], our_entry(&sb));
+}
+
+#[test]
+fn install_gives_other_agents_a_skill_and_uninstall_takes_it_away() {
+    let sb = Sandbox::new();
+    let someone_elses = sb.home.join(".agents/skills/other/SKILL.md");
+    fs::create_dir_all(someone_elses.parent().unwrap()).unwrap();
+    fs::write(&someone_elses, "---\nname: other\n---\n").unwrap();
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+
+    let text = fs::read_to_string(skill_dir(&sb).join("SKILL.md")).expect("the skill");
+    let (name, description) = front_matter(&text);
+    assert_eq!(name.as_deref(), Some("sesam"));
+    assert!(description.is_some_and(|text| text.len() > 20), "{text}");
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert!(!skill_dir(&sb).exists());
+    assert!(someone_elses.exists());
+}
+
+#[test]
+fn a_reinstall_does_not_promise_a_hook_or_backup_it_will_not_make() {
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    let mut first = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut first), 0, "{}", first.text());
+    let backup = sb.home.join(".claude/settings.json.sesam-backup");
+    let backup_before = fs::read_to_string(&backup).unwrap();
+
+    let mut again = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut again), 0, "{}", again.text());
+
+    let text = again.text();
+    assert!(!text.contains("SessionStart hook to"), "{text}");
+    assert!(!text.contains("sesam-backup"), "{text}");
+    assert!(text.contains("\n  keep  the SessionStart hook in ~/.claude/settings.json (already there)\n"), "{text}");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), backup_before);
 }

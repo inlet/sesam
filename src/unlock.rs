@@ -7,7 +7,7 @@ use crate::client;
 use crate::daemon::{self, MAX_UNLOCK};
 use crate::fetch::{self, FetchError, Wanted};
 use crate::log::{self, Event};
-use crate::manifest::{self, MANIFEST_PATH};
+use crate::manifest::{self, MANIFEST_PATH, OLD_MANIFEST_PATH};
 use crate::paths::Paths;
 use crate::project::{self, Project};
 use crate::protocol::{Request, Response};
@@ -29,7 +29,7 @@ pub trait Console {
 pub struct UnlockOpts {
     /// How long the unlock lasts; at most `daemon::MAX_UNLOCK`.
     pub duration: Duration,
-    pub inside_claude_code: bool,
+    pub in_agent_session: bool,
     pub cwd: PathBuf,
     /// The sesam executable, to start the background process with.
     pub exe: PathBuf,
@@ -65,8 +65,8 @@ impl Console for Printable<'_> {
 pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     let console: &mut dyn Console = &mut Printable(console);
     // An agent must never be able to bring up the 1Password dialog.
-    if opts.inside_claude_code {
-        console.say("sesam: unlock must be run by the owner, outside Claude Code.");
+    if opts.in_agent_session {
+        console.say("sesam: unlock must be run by the owner, outside an agent session.");
         return 64;
     }
     if !console.is_terminal() {
@@ -79,15 +79,30 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     }
 
     let mut store = Store::load(paths);
-    if let Some(here) = project::locate(&opts.cwd) {
+    let events = log::read(paths);
+    // The project here, and every project an agent asked from. Only Claude
+    // Code's session hook tells sesam about a project before it asks.
+    let mut asked_from: Vec<&str> = Vec::new();
+    for event in &events {
+        if let (true, Some(cwd)) = (event.event == "request", event.cwd.as_deref()) {
+            if !asked_from.contains(&cwd) {
+                asked_from.push(cwd);
+            }
+        }
+    }
+    let dirs = std::iter::once(opts.cwd.clone()).chain(asked_from.iter().map(std::path::PathBuf::from));
+    for dir in dirs {
+        let Some(found) = project::locate(&dir) else { continue };
+        if store.projects.contains_key(&found.id) {
+            continue;
+        }
         let asks_for_something =
-            project::checkouts(&here).iter().any(|checkout| checkout.join(MANIFEST_PATH).is_file());
+            project::checkouts(&found).iter().any(|checkout| manifest::file_in(checkout).is_some());
         if asks_for_something {
-            store.remember(&here);
+            store.remember(&found);
         }
     }
 
-    let events = log::read(paths);
     let mut order: Vec<(String, String)> =
         store.projects.iter().map(|(id, stored)| (stored.name.clone(), id.clone())).collect();
     order.sort();
@@ -109,6 +124,12 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
         let mut warnings: Vec<String> = Vec::new();
         let mut a_manifest_is_broken = false;
         for checkout in project::checkouts(&project) {
+            if manifest::is_in_old_place(&checkout) {
+                warnings.push(format!(
+                    "  ! {}: {OLD_MANIFEST_PATH} is the old place; move it to {MANIFEST_PATH}",
+                    checkout.display()
+                ));
+            }
             match manifest::read(&checkout) {
                 Ok(Some(manifest)) => {
                     for entry in manifest.secrets {

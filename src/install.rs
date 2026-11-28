@@ -16,7 +16,7 @@ pub struct InstallOpts {
     pub home: PathBuf,
     /// The sesam executable to install.
     pub exe: PathBuf,
-    pub inside_claude_code: bool,
+    pub in_agent_session: bool,
     /// The real `op`, when one was found.
     pub real_op: Option<PathBuf>,
     /// The owner's `PATH`, to warn when `~/.local/bin` is not in front.
@@ -30,6 +30,8 @@ struct Places {
     op: PathBuf,
     settings: PathBuf,
     backup: PathBuf,
+    /// Where agents other than Claude Code find sesam's skill.
+    skill_dir: PathBuf,
 }
 
 impl Places {
@@ -41,8 +43,18 @@ impl Places {
             bin,
             settings: home.join(".claude/settings.json"),
             backup: home.join(".claude/settings.json.sesam-backup"),
+            skill_dir: home.join(".agents/skills/sesam"),
         }
     }
+}
+
+/// What agents other than Claude Code read about sesam, from the skill
+/// folder they all share. Claude Code is told by the session hook.
+const SKILL: &str = include_str!("skill.md");
+
+fn write_skill(places: &Places) -> io::Result<()> {
+    fs::create_dir_all(&places.skill_dir)?;
+    fs::write(places.skill_dir.join("SKILL.md"), SKILL)
 }
 
 /// The command Claude Code runs when a session starts.
@@ -166,11 +178,11 @@ fn write_settings(places: &Places, settings: &Value) -> io::Result<()> {
     fs::rename(&temp, &places.settings)
 }
 
-fn refuse_who(console: &mut dyn Console, what: &str, inside_claude_code: bool) -> Option<i32> {
+fn refuse_who(console: &mut dyn Console, what: &str, in_agent_session: bool) -> Option<i32> {
     // An agent must not be able to put sesam in front of the owner's op,
     // or take it away.
-    if inside_claude_code {
-        console.say(&format!("sesam: {what} must be run by the owner, outside Claude Code."));
+    if in_agent_session {
+        console.say(&format!("sesam: {what} must be run by the owner, outside an agent session."));
         return Some(64);
     }
     if !console.is_terminal() {
@@ -181,7 +193,7 @@ fn refuse_who(console: &mut dyn Console, what: &str, inside_claude_code: bool) -
 }
 
 pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
-    if let Some(code) = refuse_who(console, "install", opts.inside_claude_code) {
+    if let Some(code) = refuse_who(console, "install", opts.in_agent_session) {
         return code;
     }
     let places = Places::below(&opts.home);
@@ -214,12 +226,18 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     console.say("sesam will:");
     console.say(&format!("  copy  {} to ~/.local/bin/sesam", opts.exe.display()));
     console.say("  link  ~/.local/bin/op to sesam");
+    if already_hooked {
+        // Nothing is written to the settings then, and no backup is made.
+        console.say("  keep  the SessionStart hook in ~/.claude/settings.json (already there)");
+    } else {
+        console.say(&format!(
+            "  add   a SessionStart hook to ~/.claude/settings.json ({})",
+            if original_text.is_some() { "copy kept as settings.json.sesam-backup" } else { "a new file" }
+        ));
+    }
+    console.say("  add   a skill for other agents in ~/.agents/skills/sesam");
     console.say(&format!(
-        "  add   a SessionStart hook to ~/.claude/settings.json ({})",
-        if original_text.is_some() { "copy kept as settings.json.sesam-backup" } else { "a new file" }
-    ));
-    console.say(&format!(
-        "From then on every `op` call passes through sesam. Outside Claude Code it hands over to {}.",
+        "From then on every `op` call passes through sesam. Outside an agent session it hands over to {}.",
         real_op.display()
     ));
     if !console.ask("Proceed? [y/n]") {
@@ -273,13 +291,15 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     }
 
     // The owner's own `op` must answer exactly as before. Ask the installed
-    // one and the real one for their version, outside Claude Code, with a
-    // PATH that holds only the two.
+    // one and the real one for their version, outside any agent session,
+    // with a PATH that holds only the two.
     let real_dir = real_op.parent().unwrap_or(Path::new("/"));
-    let through_sesam = Command::new(&places.op)
+    let mut check = Command::new(&places.op);
+    for mark in crate::MARKS {
+        check.env_remove(mark);
+    }
+    let through_sesam = check
         .arg("--version")
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_CHILD_SESSION")
         .env_remove("SESAM_REAL_OP")
         .env("PATH", format!("{}:{}", places.bin.display(), real_dir.display()))
         .stdin(Stdio::null())
@@ -307,7 +327,7 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         return 70;
     }
 
-    // For Claude Code to reach sesam first, its directory must come first.
+    // For agents to reach sesam first, its directory must come first.
     if let Some(path) = &opts.path {
         let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
         let position = |dir: &Path| dirs.iter().position(|entry| entry == dir);
@@ -319,17 +339,21 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         if !in_front {
             console.say(&format!(
                 "Note: ~/.local/bin is not ahead of {} on your PATH, so `op` still reaches the real op first. \
-                 Put ~/.local/bin in front for sesam to answer inside Claude Code.",
+                 Put ~/.local/bin in front for sesam to answer agents.",
                 real_dir.display()
             ));
         }
     }
-    console.say("Installed. New Claude Code sessions use it from now on; run `sesam unlock` when agents need secrets.");
+    // Last: until the hand-over is known to work, no agent is told about sesam.
+    if let Err(error) = write_skill(&places) {
+        console.say(&format!("Note: the skill for other agents could not be written: {error}."));
+    }
+    console.say("Installed. New agent sessions use it from now on; run `sesam unlock` when agents need secrets.");
     0
 }
 
-pub fn uninstall(home: &Path, inside_claude_code: bool, console: &mut dyn Console) -> i32 {
-    if let Some(code) = refuse_who(console, "uninstall", inside_claude_code) {
+pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console) -> i32 {
+    if let Some(code) = refuse_who(console, "uninstall", in_agent_session) {
         return code;
     }
     let places = Places::below(home);
@@ -337,8 +361,9 @@ pub fn uninstall(home: &Path, inside_claude_code: bool, console: &mut dyn Consol
 
     let our_link = link_state(&places) == Link::Ours;
     let our_program = places.sesam.exists();
+    let our_skill = places.skill_dir.join("SKILL.md").exists();
     let settings = read_settings(&places).ok().filter(|(_, settings)| hook_present(settings, &command));
-    if !our_link && !our_program && settings.is_none() {
+    if !our_link && !our_program && !our_skill && settings.is_none() {
         console.say("Nothing of sesam is installed.");
         return 0;
     }
@@ -352,6 +377,9 @@ pub fn uninstall(home: &Path, inside_claude_code: bool, console: &mut dyn Consol
     }
     if settings.is_some() {
         console.say("  remove  its SessionStart hook from ~/.claude/settings.json");
+    }
+    if our_skill {
+        console.say("  remove  the skill in ~/.agents/skills/sesam");
     }
     console.say("What you approved and the log stay where they are.");
     if !console.ask("Proceed? [y/n]") {
@@ -367,6 +395,11 @@ pub fn uninstall(home: &Path, inside_claude_code: bool, console: &mut dyn Consol
     if let Some((_, mut settings)) = settings {
         remove_hook(&mut settings, &command);
         failed |= write_settings(&places, &settings).is_err();
+    }
+    if our_skill {
+        failed |= fs::remove_file(places.skill_dir.join("SKILL.md")).is_err();
+        // Only when nothing else was put there.
+        let _ = fs::remove_dir(&places.skill_dir);
     }
     if our_program {
         failed |= fs::remove_file(&places.sesam).is_err();
