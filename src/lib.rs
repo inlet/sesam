@@ -2,6 +2,9 @@
 //! answers `op` calls made by coding agents, so an agent session never
 //! opens a 1Password dialog.
 
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("sesam runs on macOS and Linux");
+
 pub mod cli;
 pub mod client;
 pub mod daemon;

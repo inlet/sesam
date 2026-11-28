@@ -189,10 +189,15 @@ fn unlock_through_the_binary_in_a_terminal() {
     write_manifest(&project, &[TOKEN_REF, APP_STORE_ENTRY]);
 
     let mut cmd = sb.command("/usr/bin/script");
-    cmd.args(["-q", "/dev/null"])
-        .arg(sb.bin.join("sesam"))
-        .args(["unlock", "--for", "1h"])
-        .current_dir(&project)
+    // BSD `script` (macOS) takes the command after the file; util-linux
+    // `script` (Linux) takes it as one line with -c.
+    #[cfg(target_os = "macos")]
+    cmd.args(["-q", "/dev/null"]).arg(sb.bin.join("sesam")).args(["unlock", "--for", "1h"]);
+    #[cfg(target_os = "linux")]
+    cmd.args(["-q", "-e", "-c"])
+        .arg(format!("{} unlock --for 1h", sb.bin.join("sesam").display()))
+        .arg("/dev/null");
+    cmd.current_dir(&project)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

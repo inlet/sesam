@@ -293,3 +293,24 @@ fn only_requests_are_logged_on_a_clients_behalf() {
     let kinds: Vec<String> = log::read(&sb.paths()).into_iter().map(|e| e.event).filter(|e| e != "unlock").collect();
     assert_eq!(kinds, ["request"]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_background_process_is_closed_to_other_processes_of_the_owner() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads every /proc file; run the suite as a user
+    }
+    let sb = Sandbox::new();
+    sb.loaded_project("bleep");
+    let (_, pid, _) = status(&sb);
+
+    let environ = std::fs::read(format!("/proc/{pid}/environ"));
+    assert!(
+        matches!(&environ, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied),
+        "another process of the owner could read the environment of the background process"
+    );
+    let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+    let core = limits.lines().find(|line| line.starts_with("Max core file size")).unwrap();
+    assert_eq!(core.split_whitespace().skip(4).take(2).collect::<Vec<_>>(), ["0", "0"]);
+}

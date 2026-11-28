@@ -323,8 +323,11 @@ fn a_project_with_its_manifest_in_the_old_place_is_served() {
 }
 
 /// What Codex's sandbox does to a shell command: no Unix socket connects.
+/// `sandbox-exec`, the tool these tests use to build one, is macOS's own.
+#[cfg(target_os = "macos")]
 const NO_SOCKETS: &str = "(version 1)(allow default)(deny network-outbound (remote unix-socket))";
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_sandbox_that_blocks_sesam_is_named_and_not_taken_for_locked() {
     let sb = Sandbox::new();
@@ -344,6 +347,7 @@ fn a_sandbox_that_blocks_sesam_is_named_and_not_taken_for_locked() {
     assert_eq!(stdout(&out), "");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_sandbox_that_keeps_sesam_from_its_log_still_gets_the_request_logged() {
     // Codex with network access: the socket is reachable, but the shell
@@ -368,4 +372,24 @@ fn a_sandbox_that_keeps_sesam_from_its_log_still_gets_the_request_logged() {
     assert_eq!(request.outcome.as_deref(), Some("served"));
     assert_eq!(request.reason.as_deref(), Some("deploy"));
     assert_eq!(request.agent.as_deref(), Some("Codex"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_that_may_not_reach_the_socket_is_named_sandboxed() {
+    // Linux sandboxes refuse the connect with EPERM (seccomp) or EACCES;
+    // both arrive as PermissionDenied. A directory nobody may enter gives the same.
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root enters every directory; run the suite as a user
+    }
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let state_dir = sb.paths().state_dir;
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = op(&sb, &project, Some("deploy"), &["read", TOKEN_REF]);
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(out.status.code(), Some(78), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).starts_with("sesam: sandboxed: "), "{}", stderr(&out));
 }

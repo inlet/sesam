@@ -1,0 +1,29 @@
+name: test
+
+# Only pushes to main: macOS minutes count tenfold on a private repository.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.84, the oldest sesam builds on
+        run: |
+          rustup toolchain install 1.84 --profile minimal --component clippy
+          rustup default 1.84
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked

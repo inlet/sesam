@@ -58,7 +58,7 @@ fn choose(path: &std::ffi::OsStr, myself: Option<&Path>, also_not: Option<&Path>
     None
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     match path.metadata() {
         Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
         Err(_) => false,

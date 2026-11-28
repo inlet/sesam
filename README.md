@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img alt="macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey">
+  <img alt="macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux-lightgrey">
   <img alt="Claude Code, Codex, OpenCode, Grok and pi" src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20OpenCode%20%C2%B7%20Grok%20%C2%B7%20pi-8250df">
   <img alt="Rust 1.84 or newer" src="https://img.shields.io/badge/rust-1.84%2B-orange">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
@@ -114,6 +114,12 @@ log, and neither holds a value.
 You need Rust (1.84 or newer) and 1Password's `op` with the desktop app
 integration.
 
+On Linux the 1Password desktop app must run with its CLI integration turned on
+(Settings > Developer). Where this README says Touch ID, it asks with your
+system's authentication, your password or fingerprint. The notification before
+an unlock ends needs `notify-send` (`libnotify-bin` on Debian and Ubuntu);
+without it there is none.
+
 ```sh
 cargo build --release
 target/release/sesam install
@@ -130,9 +136,18 @@ asks before doing it:
 - it adds a skill for other agents in `~/.agents/skills/sesam`, which Codex,
   OpenCode, Grok and pi read.
 
+Omarchy puts `~/.local/bin` behind the system directories on purpose, so the
+real `op` in `/usr/bin` would come first. There `sesam install` links
+`~/.local/share/sesam/bin/op` to sesam instead, and adds
+`~/.config/uwsm/env.d/50-sesam`, which puts that directory first on `PATH`.
+Everything else in `~/.local/bin` keeps its place. It takes effect when you log
+in again; `command -v op` then shows the op in `~/.local/share/sesam/bin`.
+`sesam uninstall` removes both.
+
 Afterwards it checks that `op` outside an agent session still answers like
-the real one, and takes the link and the hook out again if it does not. A
-reinstall keeps a hook that is already there, and then makes no backup.
+the real one, and takes the link, the hook and, on Omarchy, the drop-in out
+again if it does not. A reinstall keeps a hook that is already there, and then
+makes no backup.
 
 `sesam uninstall` takes the link, the hook, the skill and the program out
 again. What you approved and the log stay.
@@ -250,13 +265,13 @@ agent that deliberately works around sesam can. What you get is that agents
 no longer hang, that each project can only use what you approved for it, and
 that every request is logged with the reason the agent gave.
 
-It works on macOS, for Claude Code, Codex, OpenCode, Grok and pi. Linux and
-Windows are not supported yet.
+It works on macOS and on Linux, Omarchy included, for Claude Code, Codex,
+OpenCode, Grok and pi. Windows is not supported yet.
 
 ## Known limits
 
-- A script that calls `op` by its full path (`/opt/homebrew/bin/op`) bypasses
-  sesam and still opens a dialog.
+- A script that calls `op` by its full path (`/opt/homebrew/bin/op`,
+  `/usr/bin/op`) bypasses sesam and still opens a dialog.
 - If sesam's `op` in `~/.local/bin` is removed or damaged, your own `op`
   stops working until you repair or remove it. The real one stays reachable
   by its full path.
@@ -281,6 +296,8 @@ Windows are not supported yet.
 - Variables inside a reference in an env file (`op://$VAULT/...`) are not
   expanded by `op run`.
 - sesam uses the 1Password account that `op` picks by default.
+- On Omarchy an agent in an SSH session reaches the real `op`: the drop-in only
+  reaches the desktop session.
 
 ## License
 
