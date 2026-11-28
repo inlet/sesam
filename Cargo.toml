@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.84"
 description = "Answers op calls inside Claude Code from memory, so agent sessions never open a 1Password dialog"
+license = "MIT"
 publish = false
 
 # Resolver 3 picks dependency versions that build on rust-version.
