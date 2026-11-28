@@ -29,7 +29,11 @@
   <a href="#known-limits">Known limits</a>
 </p>
 
+<div align="center">
+
 https://github.com/user-attachments/assets/09fdf3f8-bcf7-48a7-a3d9-15cfd1196bd5
+
+</div>
 
 ## Why sesam
 
