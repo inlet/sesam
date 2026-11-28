@@ -74,7 +74,7 @@ fn install() -> i32 {
         // An earlier install of sesam is not the real op.
         real_op: handover::real_op_other_than(&home.join(".local/bin/sesam")),
         // uwsm runs Omarchy's session; on macOS it plays no part.
-        uwsm: cfg!(target_os = "linux") && path.as_deref().is_some_and(crate::install::has_uwsm),
+        uwsm: cfg!(target_os = "linux") && path.as_deref().is_some_and(crate::install::uwsm_runs_the_session),
         path,
         home,
     };

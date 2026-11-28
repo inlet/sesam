@@ -35,9 +35,22 @@ pub struct InstallOpts {
 pub const UWSM_DROPIN: &str = "# Put sesam's op ahead of the real one, written by `sesam install`.\n\
                                export PATH=\"$HOME/.local/share/sesam/bin:$PATH\"\n";
 
-/// True when an executable `uwsm` is in one of the directories of `path`.
-pub fn has_uwsm(path: &OsStr) -> bool {
-    std::env::split_paths(path).any(|dir| crate::handover::is_executable(&dir.join("uwsm")))
+/// True when uwsm runs the owner's graphical session: the first `uwsm` on
+/// `path` answers `uwsm check is-active` with success. Installed is not
+/// enough, since a session started without it never reads its drop-ins.
+pub fn uwsm_runs_the_session(path: &OsStr) -> bool {
+    let Some(uwsm) =
+        std::env::split_paths(path).map(|dir| dir.join("uwsm")).find(|uwsm| crate::handover::is_executable(uwsm))
+    else {
+        return false;
+    };
+    Command::new(uwsm)
+        .args(["check", "is-active"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Where everything goes, below one home directory.

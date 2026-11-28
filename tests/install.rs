@@ -3,7 +3,9 @@
 
 mod support;
 
-use sesam::install::{add_hook, has_uwsm, hook_command, install, remove_hook, uninstall, InstallOpts, UWSM_DROPIN};
+use sesam::install::{
+    add_hook, hook_command, install, remove_hook, uninstall, uwsm_runs_the_session, InstallOpts, UWSM_DROPIN,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -634,18 +636,26 @@ fn without_uwsm_a_late_local_bin_only_gets_the_note() {
 }
 
 #[test]
-fn uwsm_is_found_on_the_path() {
+fn uwsm_counts_only_when_it_runs_the_session() {
     let sb = Sandbox::new();
-    let with = sb.home.join("with");
+    let dir = |name: &str, script: &str| {
+        let dir = sb.home.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("uwsm"), script).unwrap();
+        fs::set_permissions(dir.join("uwsm"), fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    };
+    // uwsm answers `check is-active` with 0 while it runs the session.
+    let running = dir("running", "#!/bin/sh\n[ \"$*\" = \"check is-active\" ]\n");
+    let idle = dir("idle", "#!/bin/sh\nexit 1\n");
     let without = sb.home.join("without");
-    fs::create_dir_all(&with).unwrap();
     fs::create_dir_all(&without).unwrap();
-    fs::write(with.join("uwsm"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(with.join("uwsm"), fs::Permissions::from_mode(0o755)).unwrap();
 
-    let both = std::env::join_paths([&without, &with]).unwrap();
-    assert!(has_uwsm(&both));
-    assert!(!has_uwsm(without.as_os_str()));
-    fs::set_permissions(with.join("uwsm"), fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(!has_uwsm(&both));
+    assert!(uwsm_runs_the_session(&std::env::join_paths([&without, &running]).unwrap()));
+    assert!(!uwsm_runs_the_session(idle.as_os_str()));
+    // As a shell would: the first uwsm on the PATH answers.
+    assert!(!uwsm_runs_the_session(&std::env::join_paths([&idle, &running]).unwrap()));
+    assert!(!uwsm_runs_the_session(without.as_os_str()));
+    fs::set_permissions(running.join("uwsm"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!uwsm_runs_the_session(&std::env::join_paths([&without, &running]).unwrap()));
 }
