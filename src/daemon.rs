@@ -101,8 +101,13 @@ fn harden() {
         libc::setrlimit(libc::RLIMIT_CORE, &no_core);
         #[cfg(target_os = "macos")]
         libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0);
+        // The kernel reads each argument as an unsigned long; a plain 0 is
+        // an int, whose upper half a variadic call leaves undefined.
         #[cfg(target_os = "linux")]
-        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        {
+            let none: libc::c_ulong = 0;
+            libc::prctl(libc::PR_SET_DUMPABLE, none, none, none, none);
+        }
     }
 }
 
