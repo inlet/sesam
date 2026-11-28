@@ -1,12 +1,9 @@
 name: test
 
-# Every push to main and every pull request. Running on every push as well
-# would test each pull request twice, and macOS minutes count tenfold on a
-# private repository.
+# Only pushes to main: macOS minutes count tenfold on a private repository.
 on:
   push:
     branches: [main]
-  pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
