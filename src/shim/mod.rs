@@ -37,6 +37,7 @@ pub struct Context {
     pub project: Option<Project>,
     pub reason: Option<String>,
     pub session: Option<String>,
+    pub agent: Option<crate::Agent>,
     pub origin: Origin,
 }
 
@@ -49,7 +50,8 @@ impl Context {
         // give a reason. Every other agent's call, and a program an agent
         // marked itself (SESAM_AGENT), is an agent's command.
         let set = |name: &str| env::var_os(name).is_some_and(|v| !v.is_empty());
-        let started_by_claude = crate::Agent::from_env() == Some(crate::Agent::ClaudeCode)
+        let agent = crate::Agent::from_env();
+        let started_by_claude = agent == Some(crate::Agent::ClaudeCode)
             && !set("CLAUDE_CODE_CHILD_SESSION")
             && !set("SESAM_AGENT");
         let from_shell = !started_by_claude;
@@ -58,7 +60,13 @@ impl Context {
             project: project::locate(&cwd),
             cwd,
             reason: text("SESAM_REASON"),
-            session: text("SESAM_SESSION"),
+            // Claude Code's hook exports SESAM_SESSION; Codex and pi pass
+            // their own session id to every shell command.
+            session: text("SESAM_SESSION")
+                .or_else(|| text("CODEX_SESSION_ID"))
+                .or_else(|| text("CODEX_THREAD_ID"))
+                .or_else(|| text("PI_SESSION_ID")),
+            agent,
             origin: if from_shell { Origin::Shell } else { Origin::Claude },
         }
     }
@@ -116,6 +124,7 @@ impl Context {
                 project: self.project.as_ref().map(|project| project.name.clone()),
                 cwd: Some(self.cwd.to_string_lossy().into_owned()),
                 session: self.session.clone(),
+                agent: self.agent.map(|agent| agent.name().to_string()),
                 kind: Some(kind.to_string()),
                 reference: Some(reference.to_string()),
                 reason,

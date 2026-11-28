@@ -18,6 +18,10 @@ pub struct Event {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The agent that asked: `Claude Code`, `Codex`, `OpenCode`, `Grok`,
+    /// `pi` or `agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// `read`, `run`, `inject` or `item`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,

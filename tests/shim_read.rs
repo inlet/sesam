@@ -278,3 +278,31 @@ fn a_served_request_is_logged_without_the_value() {
     assert_eq!(served.cwd.as_deref(), project.to_str());
     assert!(served.time > 0);
 }
+
+#[test]
+fn the_log_names_the_agent_and_its_session() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let cases: [(&[(&str, &str)], &str, Option<&str>); 5] = [
+        (&[("CODEX_THREAD_ID", "thread-2"), ("CODEX_SESSION_ID", "codex-root")], "Codex", Some("codex-root")),
+        (&[("CODEX_THREAD_ID", "thread-only")], "Codex", Some("thread-only")),
+        (&[("PI_CODING_AGENT", "true"), ("PI_SESSION_ID", "pi-session")], "pi", Some("pi-session")),
+        (&[("OPENCODE", "1")], "OpenCode", None),
+        (
+            &[("CLAUDECODE", "1"), ("CLAUDE_CODE_CHILD_SESSION", "1"), ("SESAM_SESSION", "claude-session")],
+            "Claude Code",
+            Some("claude-session"),
+        ),
+    ];
+    for (env, agent, session) in cases {
+        let mut cmd = sb.op();
+        cmd.current_dir(&project).envs(env.iter().copied()).env("SESAM_REASON", "why").args(["read", TOKEN_REF]);
+        let out = cmd.output().unwrap();
+        assert_eq!(stdout(&out), "tok-123\n", "{agent}: {}", stderr(&out));
+
+        let events = log::read(&sb.paths());
+        let request = events.iter().rev().find(|e| e.event == "request").expect("a logged request");
+        assert_eq!(request.agent.as_deref(), Some(agent));
+        assert_eq!(request.session.as_deref(), session, "{agent}");
+    }
+}
