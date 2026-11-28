@@ -7,7 +7,7 @@ use crate::client;
 use crate::daemon::{self, MAX_UNLOCK};
 use crate::fetch::{self, FetchError, Wanted};
 use crate::log::{self, Event};
-use crate::manifest::{self, MANIFEST_PATH};
+use crate::manifest::{self, MANIFEST_PATH, OLD_MANIFEST_PATH};
 use crate::paths::Paths;
 use crate::project::{self, Project};
 use crate::protocol::{Request, Response};
@@ -81,7 +81,7 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     let mut store = Store::load(paths);
     if let Some(here) = project::locate(&opts.cwd) {
         let asks_for_something =
-            project::checkouts(&here).iter().any(|checkout| checkout.join(MANIFEST_PATH).is_file());
+            project::checkouts(&here).iter().any(|checkout| manifest::file_in(checkout).is_some());
         if asks_for_something {
             store.remember(&here);
         }
@@ -109,6 +109,12 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
         let mut warnings: Vec<String> = Vec::new();
         let mut a_manifest_is_broken = false;
         for checkout in project::checkouts(&project) {
+            if manifest::is_in_old_place(&checkout) {
+                warnings.push(format!(
+                    "  ! {}: {OLD_MANIFEST_PATH} is the old place; move it to {MANIFEST_PATH}",
+                    checkout.display()
+                ));
+            }
             match manifest::read(&checkout) {
                 Ok(Some(manifest)) => {
                     for entry in manifest.secrets {

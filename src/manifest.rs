@@ -1,10 +1,25 @@
 //! The per-project manifest: which secrets a project asks for.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Relative to the root of a checkout.
-pub const MANIFEST_PATH: &str = ".claude/vault.json";
+/// Where a checkout lists the secrets it asks for, relative to its top.
+/// `.agents/` is the folder coding agents share.
+pub const MANIFEST_PATH: &str = ".agents/vault.json";
+
+/// The earlier place, still read while a checkout has no manifest in the
+/// current one.
+pub const OLD_MANIFEST_PATH: &str = ".claude/vault.json";
+
+/// The manifest file of a checkout, if it has one.
+pub fn file_in(checkout: &Path) -> Option<PathBuf> {
+    [MANIFEST_PATH, OLD_MANIFEST_PATH].iter().map(|place| checkout.join(place)).find(|file| file.is_file())
+}
+
+/// True when the manifest of this checkout is in the earlier place.
+pub fn is_in_old_place(checkout: &Path) -> bool {
+    file_in(checkout).is_some_and(|file| file.ends_with(OLD_MANIFEST_PATH))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -29,7 +44,10 @@ impl fmt::Display for ManifestError {
 
 /// Read the manifest of a checkout. `Ok(None)` when there is no file.
 pub fn read(checkout: &Path) -> Result<Option<Manifest>, ManifestError> {
-    let text = match std::fs::read_to_string(checkout.join(MANIFEST_PATH)) {
+    let Some(file) = file_in(checkout) else {
+        return Ok(None);
+    };
+    let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(ManifestError::Unreadable(error.to_string())),

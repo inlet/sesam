@@ -9,7 +9,7 @@ pub mod run;
 
 use crate::client;
 use crate::log::{self, Event};
-use crate::manifest::MANIFEST_PATH;
+use crate::manifest::{self, MANIFEST_PATH};
 use crate::paths::Paths;
 use crate::project::{self, Project};
 use crate::protocol::{Code, Request, Response};
@@ -94,11 +94,11 @@ impl Context {
     /// A manifest in the main checkout or in the checkout this request
     /// comes from.
     fn has_manifest(&self, project: &Project) -> bool {
-        if project.root.join(MANIFEST_PATH).is_file() {
+        if manifest::file_in(&project.root).is_some() {
             return true;
         }
         for dir in self.cwd.ancestors() {
-            if dir.join(MANIFEST_PATH).is_file() {
+            if manifest::file_in(dir).is_some() {
                 return true;
             }
             // The top of this checkout: do not look further up.
@@ -180,13 +180,11 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
             "the unlock has ended. Do not wait or retry; the owner must run 'sesam unlock'.".to_string()
         }
         Code::NotApproved => format!(
-            "{reference} is not approved for this project. Add it to .claude/vault.json; \
+            "{reference} is not approved for this project. Add it to {MANIFEST_PATH}; \
              the owner approves it at the next 'sesam unlock'."
         ),
         Code::NotFound => format!("{reference} does not exist in the approved item."),
-        Code::NoManifest => {
-            "this project has no .claude/vault.json, so no secrets are available here.".to_string()
-        }
+        Code::NoManifest => format!("this project has no {MANIFEST_PATH}, so no secrets are available here."),
         Code::NoReason => "say why you need this: SESAM_REASON=\"...\" <command>".to_string(),
         Code::Unsupported => {
             let words = detail.filter(|words| !words.is_empty()).map(|words| format!(" {words}")).unwrap_or_default();

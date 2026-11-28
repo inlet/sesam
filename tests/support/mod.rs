@@ -157,10 +157,18 @@ pub fn git(dir: &std::path::Path, args: &[&str]) {
     );
 }
 
-/// Write `.claude/vault.json` with these entries into a checkout.
+/// Write `.agents/vault.json` with these entries into a checkout.
 pub fn write_manifest(checkout: &std::path::Path, entries: &[&str]) {
-    let dir = checkout.join(".claude");
-    fs::create_dir_all(&dir).expect("manifest dir");
+    write_manifest_at(&checkout.join(".agents"), entries);
+}
+
+/// Write the manifest in its earlier place, `.claude/vault.json`.
+pub fn write_old_manifest(checkout: &std::path::Path, entries: &[&str]) {
+    write_manifest_at(&checkout.join(".claude"), entries);
+}
+
+fn write_manifest_at(dir: &std::path::Path, entries: &[&str]) {
+    fs::create_dir_all(dir).expect("manifest dir");
     let list: Vec<String> = entries.iter().map(|e| format!("{e:?}")).collect();
     fs::write(dir.join("vault.json"), format!("{{\"secrets\": [{}]}}\n", list.join(", ")))
         .expect("write manifest");

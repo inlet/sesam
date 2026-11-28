@@ -137,7 +137,7 @@ fn unapproved_reference_exits_77_and_is_logged_with_its_reason() {
     assert_eq!(
         stderr(&out),
         format!(
-            "sesam: not_approved: {other} is not approved for this project. Add it to .claude/vault.json; \
+            "sesam: not_approved: {other} is not approved for this project. Add it to .agents/vault.json; \
              the owner approves it at the next 'sesam unlock'.\n"
         )
     );
@@ -169,7 +169,7 @@ fn project_without_manifest_exits_66() {
     assert_eq!(out.status.code(), Some(66));
     assert_eq!(
         stderr(&out),
-        "sesam: no_manifest: this project has no .claude/vault.json, so no secrets are available here.\n"
+        "sesam: no_manifest: this project has no .agents/vault.json, so no secrets are available here.\n"
     );
 }
 
@@ -305,4 +305,15 @@ fn the_log_names_the_agent_and_its_session() {
         assert_eq!(request.agent.as_deref(), Some(agent));
         assert_eq!(request.session.as_deref(), session, "{agent}");
     }
+}
+
+#[test]
+fn a_project_with_its_manifest_in_the_old_place_is_served() {
+    let sb = Sandbox::new();
+    let project = sb.git_project("bleep");
+    support::write_old_manifest(&project, &[TOKEN_REF]);
+    sb.load(support::HOUR, fixture(&sb.project_id(&project)));
+
+    let out = op(&sb, &project, Some("old place"), &["read", TOKEN_REF]);
+    assert_eq!(stdout(&out), "tok-123\n", "stderr: {}", stderr(&out));
 }

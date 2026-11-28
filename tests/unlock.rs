@@ -230,8 +230,8 @@ fn malformed_manifest_in_one_checkout_does_not_stop_unlock() {
     sb.stub_usual_items();
     let bravo = project(&sb, "bravo");
     let alpha = sb.git_project("alpha");
-    std::fs::create_dir_all(alpha.join(".claude")).unwrap();
-    std::fs::write(alpha.join(".claude/vault.json"), "{nope").unwrap();
+    std::fs::create_dir_all(alpha.join(".agents")).unwrap();
+    std::fs::write(alpha.join(".agents/vault.json"), "{nope").unwrap();
     // alpha is known and had an entry approved before its manifest broke.
     let mut store = Store::default();
     store.remember(&sesam::project::locate(&alpha).unwrap());
@@ -372,9 +372,9 @@ fn control_characters_cannot_disguise_what_is_approved() {
     let root = sb.git_project("bleep");
     // An entry that tries to rewrite the line the owner reads.
     let sneaky = "op://Private/App Store Connect\u{1b}[2K\rop://Private/Harmless/x";
-    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::create_dir_all(root.join(".agents")).unwrap();
     std::fs::write(
-        root.join(".claude/vault.json"),
+        root.join(".agents/vault.json"),
         serde_json::json!({ "secrets": [TOKEN_REF, sneaky] }).to_string(),
     )
     .unwrap();
@@ -401,4 +401,19 @@ fn control_characters_cannot_disguise_what_is_approved() {
     assert!(console.lines.iter().any(|line| line.starts_with("  ! op://Private/App Store Connect")), "{}", console.text());
     assert!(console.lines.iter().any(|line| line.starts_with("    asked by an agent: \"a reason")), "{}", console.text());
     assert_eq!(approved(&sb, &root), [TOKEN_REF]);
+}
+
+#[test]
+fn a_manifest_in_the_old_place_is_used_and_the_owner_is_told_to_move_it() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = sb.git_project("bleep");
+    support::write_old_manifest(&root, &[TOKEN_REF]);
+
+    let (code, console) = unlock(&sb, &root, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert!(served(&sb, &root, TOKEN_REF));
+    let warning = console.lines.iter().find(|line| line.starts_with("  ! ")).expect("a warning line");
+    assert!(warning.contains(".claude/vault.json") && warning.contains(".agents/vault.json"), "{warning}");
 }

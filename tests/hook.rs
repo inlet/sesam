@@ -14,7 +14,7 @@ const HOW_TO: [&str; 6] = [
     "Inside Claude Code, `op read`, `op run`, `op inject` and `op item get --format json` are answered by sesam, never by 1Password.",
     "Say why in front of a command that needs secrets: SESAM_REASON=\"...\" <command>",
     "Run `sesam check` before a script that needs secrets; exit 0 means they are available.",
-    "A refused call fails at once with `sesam: <word>:`. locked, expired: the owner must run `sesam unlock`. not_approved: add the entry to .claude/vault.json; the owner approves it at the next `sesam unlock`. not_found: the approved item has no such field. no_reason: set SESAM_REASON. no_manifest: this project asks for nothing. unsupported: only the four commands above are answered.",
+    "A refused call fails at once with `sesam: <word>:`. locked, expired: the owner must run `sesam unlock`. not_approved: add the entry to .agents/vault.json; the owner approves it at the next `sesam unlock`. not_found: the approved item has no such field. no_reason: set SESAM_REASON. no_manifest: this project asks for nothing. unsupported: only the four commands above are answered.",
     "Never wait or retry after a refusal. Continue with work that needs no secrets and say so in your report.",
     "A program you start outside this session's shell, such as in another terminal with `hc run`, does not carry Claude Code's mark, and its `op` calls would open 1Password and wait for the owner. Start it as: env SESAM_AGENT=1 SESAM_REASON=\"...\" <command>",
 ];
@@ -32,7 +32,7 @@ fn approve(sb: &Sandbox, project: &Path, entries: &[&str]) {
 fn approve_the_usual(sb: &Sandbox, project: &Path) {
     approve(sb, project, &[TOKEN_REF, support::BLOB_REF, support::NUL_REF, "op://Private/App Store Connect"]);
 }
-const NO_MANIFEST: &str = "sesam: this project has no .claude/vault.json, so `op` calls fail at once here. Inside Claude Code `op` never opens 1Password.";
+const NO_MANIFEST: &str = "sesam: this project has no .agents/vault.json, so `op` calls fail at once here. Inside Claude Code `op` never opens 1Password.";
 
 fn input(cwd: &Path, session: &str) -> String {
     serde_json::json!({ "session_id": session, "cwd": cwd, "source": "startup", "hook_event_name": "SessionStart" })
@@ -77,7 +77,7 @@ fn a_session_in_a_worktree_is_told_the_same() {
     assert_eq!(text[1], format!("Approved: {FOUR_ENTRIES}"));
     assert_eq!(
         text[2],
-        "Asked in .claude/vault.json but not approved yet: op://Private/New thing/key, op://Private/Other item (whole item)"
+        "Asked in .agents/vault.json but not approved yet: op://Private/New thing/key, op://Private/Other item (whole item)"
     );
     assert_eq!(text[3..], HOW_TO);
 }
@@ -90,7 +90,7 @@ fn locked_expired_and_not_approved_first_lines() {
     let text = lines(&sb, &project);
     assert_eq!(text[0], "sesam: secrets for bleep are LOCKED.");
     assert_eq!(text[1], "Approved: nothing yet");
-    assert_eq!(text[2], format!("Asked in .claude/vault.json but not approved yet: {FOUR_ENTRIES}"));
+    assert_eq!(text[2], format!("Asked in .agents/vault.json but not approved yet: {FOUR_ENTRIES}"));
     assert_eq!(text[3..], HOW_TO);
 
     sb.load(HOUR, fixture("another-project"));
@@ -182,14 +182,14 @@ fn bad_input_and_malformed_manifest_still_exit_0() {
     }
 
     let broken = sb.git_project("broken");
-    fs::create_dir_all(broken.join(".claude")).unwrap();
-    fs::write(broken.join(".claude/vault.json"), "{nope").unwrap();
+    fs::create_dir_all(broken.join(".agents")).unwrap();
+    fs::write(broken.join(".agents/vault.json"), "{nope").unwrap();
     let out = hook(&input(&broken, "abc-123"));
     assert_eq!(out.status.code(), Some(0));
     let text = stdout(&out);
     assert!(text.starts_with("sesam: secrets for broken are LOCKED.\n"), "{text}");
     assert_eq!(text.lines().nth(1).unwrap(), "Approved: nothing yet");
-    assert!(text.lines().nth(2).unwrap().starts_with(".claude/vault.json could not be read: "), "{text}");
+    assert!(text.lines().nth(2).unwrap().starts_with(".agents/vault.json could not be read: "), "{text}");
     assert_eq!(text.lines().count(), 9);
 
     // An unknown hook name is not an error either.
