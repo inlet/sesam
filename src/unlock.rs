@@ -79,15 +79,30 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     }
 
     let mut store = Store::load(paths);
-    if let Some(here) = project::locate(&opts.cwd) {
+    let events = log::read(paths);
+    // The project here, and every project an agent asked from. Only Claude
+    // Code's session hook tells sesam about a project before it asks.
+    let mut asked_from: Vec<&str> = Vec::new();
+    for event in &events {
+        if let (true, Some(cwd)) = (event.event == "request", event.cwd.as_deref()) {
+            if !asked_from.contains(&cwd) {
+                asked_from.push(cwd);
+            }
+        }
+    }
+    let dirs = std::iter::once(opts.cwd.clone()).chain(asked_from.iter().map(std::path::PathBuf::from));
+    for dir in dirs {
+        let Some(found) = project::locate(&dir) else { continue };
+        if store.projects.contains_key(&found.id) {
+            continue;
+        }
         let asks_for_something =
-            project::checkouts(&here).iter().any(|checkout| manifest::file_in(checkout).is_some());
+            project::checkouts(&found).iter().any(|checkout| manifest::file_in(checkout).is_some());
         if asks_for_something {
-            store.remember(&here);
+            store.remember(&found);
         }
     }
 
-    let events = log::read(paths);
     let mut order: Vec<(String, String)> =
         store.projects.iter().map(|(id, stored)| (stored.name.clone(), id.clone())).collect();
     order.sort();

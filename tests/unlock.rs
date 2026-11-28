@@ -417,3 +417,26 @@ fn a_manifest_in_the_old_place_is_used_and_the_owner_is_told_to_move_it() {
     let warning = console.lines.iter().find(|line| line.starts_with("  ! ")).expect("a warning line");
     assert!(warning.contains(".claude/vault.json") && warning.contains(".agents/vault.json"), "{warning}");
 }
+
+#[test]
+fn a_project_an_agent_asked_from_is_offered_although_no_session_hook_saw_it() {
+    // Only Claude Code tells sesam about a project when a session starts.
+    // Any other agent's first, refused request must be enough.
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let asked = project(&sb, "asked");
+    let elsewhere = sb.git_project("elsewhere");
+
+    let mut codex = sb.op();
+    codex
+        .current_dir(&asked)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy")
+        .args(["read", TOKEN_REF]);
+    assert_eq!(codex.output().unwrap().status.code(), Some(69));
+
+    let (code, console) = unlock(&sb, &elsewhere, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert!(served(&sb, &asked, TOKEN_REF), "{}", console.text());
+}
