@@ -273,6 +273,67 @@ fn dropin_state(places: &Places) -> Link {
     }
 }
 
+/// What one install made, so that it can go again when a later step fails.
+#[derive(Default)]
+struct Made {
+    link: Option<PathBuf>,
+    dropin: Option<PathBuf>,
+    /// The directories it made, each one before its parent.
+    dirs: Vec<PathBuf>,
+}
+
+impl Made {
+    /// Take it all out again, and name what went for the owner.
+    fn take_out(&self) -> Vec<&'static str> {
+        let mut removed = Vec::new();
+        if let Some(link) = &self.link {
+            let _ = fs::remove_file(link);
+            removed.push("the link");
+        }
+        if let Some(dropin) = &self.dropin {
+            let _ = fs::remove_file(dropin);
+            removed.push("the drop-in");
+        }
+        for dir in &self.dirs {
+            let _ = fs::remove_dir(dir);
+        }
+        removed
+    }
+}
+
+/// " The link was taken out again." for what `Made::take_out` names, and
+/// nothing when nothing went.
+fn taken_out(removed: &[&str]) -> String {
+    if removed.is_empty() {
+        return String::new();
+    }
+    let mut what = listed(removed);
+    what[..1].make_ascii_uppercase();
+    format!(" {what} {} taken out again.", if removed.len() == 1 { "was" } else { "were" })
+}
+
+/// Make `dir` with the parents it lacks, and return the directories that
+/// were made, each one before its parent.
+fn make_dirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let missing: Vec<PathBuf> =
+        dir.ancestors().take_while(|dir| fs::symlink_metadata(dir).is_err()).map(Path::to_path_buf).collect();
+    if let Err(error) = fs::create_dir_all(dir) {
+        for dir in &missing {
+            let _ = fs::remove_dir(dir);
+        }
+        return Err(error);
+    }
+    Ok(missing)
+}
+
+/// sesam's own directory for `op` and its parent, when nothing else is in them.
+fn remove_own_dirs(places: &Places) {
+    let _ = fs::remove_dir(&places.own_bin);
+    if let Some(share) = places.own_bin.parent() {
+        let _ = fs::remove_dir(share);
+    }
+}
+
 /// `a`, `a and b`, `a, b and c`.
 fn listed(items: &[&str]) -> String {
     match items {
@@ -411,42 +472,37 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     }
 
     let op = placement.op(&places);
-    let made_link = link == Link::Absent;
-    if made_link {
-        let linked = (|| -> io::Result<()> {
-            fs::create_dir_all(placement.dir(&places))?;
+    // What this run made goes again when a later step fails.
+    let mut made = Made::default();
+    if link == Link::Absent {
+        let linked = make_dirs(placement.dir(&places)).and_then(|dirs| {
+            made.dirs.extend(dirs);
             std::os::unix::fs::symlink(placement.target(&places), op)
-        })();
+        });
         if let Err(error) = linked {
+            made.take_out();
             console.say(&format!("sesam: {} could not be linked: {error}.", placement.shown()));
             return 70;
         }
+        made.link = Some(op.to_path_buf());
     }
-    let made_dropin = own_dir && dropin == Link::Absent;
-    // What this run made goes again when a later step fails.
-    let undo = |places: &Places| {
-        if made_link {
-            let _ = fs::remove_file(op);
-        }
-        if made_dropin {
-            let _ = fs::remove_file(&places.dropin);
-        }
-    };
 
-    if made_dropin {
-        let written = (|| -> io::Result<()> {
-            if let Some(dir) = places.dropin.parent() {
-                fs::create_dir_all(dir)?;
-            }
+    if own_dir && dropin == Link::Absent {
+        let written = places.dropin.parent().map_or(Ok(Vec::new()), make_dirs).and_then(|dirs| {
+            made.dirs.extend(dirs);
             fs::write(&places.dropin, UWSM_DROPIN)
-        })();
+        });
         if let Err(error) = written {
-            undo(&places);
+            // It was not there before, so a half-written one goes too.
+            let _ = fs::remove_file(&places.dropin);
+            let removed = made.take_out();
             console.say(&format!(
-                "sesam: ~/.config/uwsm/env.d/50-sesam could not be written: {error}. The link was taken out again."
+                "sesam: ~/.config/uwsm/env.d/50-sesam could not be written: {error}.{}",
+                taken_out(&removed)
             ));
             return 70;
         }
+        made.dropin = Some(places.dropin.clone());
     }
 
     if !already_hooked {
@@ -457,8 +513,11 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
             write_settings(&places, &settings)
         })();
         if let Err(error) = written {
-            undo(&places);
-            console.say(&format!("sesam: ~/.claude/settings.json could not be written: {error}. The link was taken out again."));
+            let removed = made.take_out();
+            console.say(&format!(
+                "sesam: ~/.claude/settings.json could not be written: {error}.{}",
+                taken_out(&removed)
+            ));
             return 70;
         }
     }
@@ -490,6 +549,10 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         if own_dir {
             let _ = fs::remove_file(&places.dropin);
             removed.push("the drop-in");
+            remove_own_dirs(&places);
+        }
+        for dir in &made.dirs {
+            let _ = fs::remove_dir(dir);
         }
         if !already_hooked {
             let _ = match &original_text {
@@ -587,11 +650,7 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
     }
     if our_own_link {
         failed |= fs::remove_file(&places.own_op).is_err();
-        // Only when nothing else was put there.
-        let _ = fs::remove_dir(&places.own_bin);
-        if let Some(share) = places.own_bin.parent() {
-            let _ = fs::remove_dir(share);
-        }
+        remove_own_dirs(&places);
     }
     if our_dropin {
         failed |= fs::remove_file(&places.dropin).is_err();

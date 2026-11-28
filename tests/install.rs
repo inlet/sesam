@@ -593,9 +593,72 @@ fn a_failed_check_on_omarchy_takes_link_and_dropin_out() {
     );
     assert!(fs::symlink_metadata(own_op(&sb)).is_err(), "the link was left behind");
     assert!(!dropin(&sb).exists(), "the drop-in was left behind");
+    assert!(!sb.home.join(".local/share/sesam").exists(), "an empty directory was left behind");
+    assert!(!sb.home.join(".config/uwsm").exists(), "an empty directory was left behind");
     assert!(!skill_dir(&sb).exists(), "the skill was left behind");
     let original: Value = serde_json::from_str(SETTINGS).unwrap();
     assert_eq!(settings(&sb), original);
+}
+
+/// Root writes into a read-only directory anyway.
+fn running_as_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Make ~/.claude read-only, so the settings can be read but not written.
+fn settings_read_only(sb: &Sandbox, read_only: bool) {
+    let mode = if read_only { 0o555 } else { 0o755 };
+    fs::set_permissions(sb.home.join(".claude"), fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn settings_that_cannot_be_written_take_out_what_this_run_made() {
+    if running_as_root() {
+        return;
+    }
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    settings_read_only(&sb, true);
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&omarchy_opts(&sb), &mut console);
+
+    settings_read_only(&sb, false);
+    assert_eq!(code, 70, "{}", console.text());
+    let last = console.lines.last().unwrap();
+    assert!(last.starts_with("sesam: ~/.claude/settings.json could not be written: "), "{last}");
+    assert!(last.ends_with(". The link and the drop-in were taken out again."), "{last}");
+    assert!(fs::symlink_metadata(own_op(&sb)).is_err(), "the link was left behind");
+    assert!(!dropin(&sb).exists(), "the drop-in was left behind");
+    assert!(!sb.home.join(".local/share/sesam").exists(), "an empty directory was left behind");
+    assert!(!sb.home.join(".config/uwsm").exists(), "an empty directory was left behind");
+    let original: Value = serde_json::from_str(SETTINGS).unwrap();
+    assert_eq!(settings(&sb), original);
+}
+
+#[test]
+fn settings_that_cannot_be_written_keep_what_was_already_there() {
+    if running_as_root() {
+        return;
+    }
+    let sb = Sandbox::new();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&omarchy_opts(&sb), &mut console), 0, "{}", console.text());
+    // The hook was taken out by hand since.
+    write_settings(&sb, SETTINGS);
+    settings_read_only(&sb, true);
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&omarchy_opts(&sb), &mut console);
+
+    settings_read_only(&sb, false);
+    assert_eq!(code, 70, "{}", console.text());
+    let last = console.lines.last().unwrap();
+    assert!(last.starts_with("sesam: ~/.claude/settings.json could not be written: "), "{last}");
+    assert!(!last.contains("taken out again"), "{last}");
+    assert_eq!(fs::read_link(own_op(&sb)).unwrap(), sb.home.join(".local/bin/sesam"));
+    assert_eq!(fs::read_to_string(dropin(&sb)).unwrap(), UWSM_DROPIN);
 }
 
 #[test]

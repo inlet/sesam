@@ -55,7 +55,8 @@ in again; `command -v op` then shows the op in `~/.local/share/sesam/bin`.
 `sesam uninstall` removes both.
 
 Afterwards it checks that `op` outside Claude Code still answers like the
-real one, and takes the link and the hook out again if it does not.
+real one, and takes the link, the hook and, on Omarchy, the drop-in out again
+if it does not.
 
 From then on every `op` call reaches sesam first. Outside Claude Code it
 hands over to the real `op` at once, without reading or writing anything.
