@@ -50,21 +50,22 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Append one event. Logging must never break the caller: every error is
-/// dropped.
-pub fn append(paths: &Paths, event: &Event) {
+/// Append one event and say whether it was written. Logging must never
+/// break the caller: every error is dropped.
+pub fn append(paths: &Paths, event: &Event) -> bool {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let Ok(mut line) = serde_json::to_vec(event) else { return };
+    let Ok(mut line) = serde_json::to_vec(event) else { return false };
     line.push(b'\n');
     if crate::fsutil::private_dir(&paths.state_dir).is_err() {
-        return;
+        return false;
     }
     // O_APPEND keeps whole lines from different processes apart.
     let file = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(paths.log_file());
-    if let Ok(mut file) = file {
-        let _ = file.write_all(&line);
+    match file {
+        Ok(mut file) => file.write_all(&line).is_ok(),
+        Err(_) => false,
     }
 }
 

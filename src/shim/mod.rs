@@ -116,22 +116,24 @@ impl Context {
             (None, Origin::Claude) => Some(STARTED_BY_CLAUDE.to_string()),
             (None, Origin::Shell) => None,
         };
-        log::append(
-            &self.paths,
-            &Event {
-                time: log::now(),
-                event: "request".to_string(),
-                project: self.project.as_ref().map(|project| project.name.clone()),
-                cwd: Some(self.cwd.to_string_lossy().into_owned()),
-                session: self.session.clone(),
-                agent: self.agent.map(|agent| agent.name().to_string()),
-                kind: Some(kind.to_string()),
-                reference: Some(reference.to_string()),
-                reason,
-                outcome: Some(outcome.to_string()),
-                processes: log::ancestry(8),
-            },
-        );
+        let event = Event {
+            time: log::now(),
+            event: "request".to_string(),
+            project: self.project.as_ref().map(|project| project.name.clone()),
+            cwd: Some(self.cwd.to_string_lossy().into_owned()),
+            session: self.session.clone(),
+            agent: self.agent.map(|agent| agent.name().to_string()),
+            kind: Some(kind.to_string()),
+            reference: Some(reference.to_string()),
+            reason,
+            outcome: Some(outcome.to_string()),
+            processes: log::ancestry(8),
+        };
+        // In a sandbox that keeps this command out of sesam's folder, the
+        // background process writes the line instead.
+        if !log::append(&self.paths, &event) {
+            let _ = client::request(&self.paths, &Request::Record { event });
+        }
     }
 }
 

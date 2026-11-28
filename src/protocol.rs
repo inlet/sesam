@@ -17,6 +17,9 @@ pub enum Request {
     Status,
     /// Wipe everything and stop.
     Lock,
+    /// Write a request event to the log for a client that may not write
+    /// the log itself, such as a command in Codex's sandbox.
+    Record { event: crate::log::Event },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

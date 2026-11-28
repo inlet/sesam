@@ -339,3 +339,29 @@ fn a_sandbox_that_blocks_sesam_is_named_and_not_taken_for_locked() {
     assert!(stderr(&out).starts_with("sesam: sandboxed: "), "{}", stderr(&out));
     assert_eq!(stdout(&out), "");
 }
+
+#[test]
+fn a_sandbox_that_keeps_sesam_from_its_log_still_gets_the_request_logged() {
+    // Codex with network access: the socket is reachable, but the shell
+    // command may not write outside the workspace.
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let state_dir = sb.paths().state_dir;
+    let no_writes = format!("(version 1)(allow default)(deny file-write* (subpath {:?}))", state_dir.to_str().unwrap());
+
+    let mut cmd = sb.command("/usr/bin/sandbox-exec");
+    cmd.args(["-p", &no_writes])
+        .arg(sb.bin.join("op"))
+        .args(["read", TOKEN_REF])
+        .current_dir(&project)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy");
+    let out = cmd.output().unwrap();
+    assert_eq!(stdout(&out), "tok-123\n", "stderr: {}", stderr(&out));
+
+    let events = log::read(&sb.paths());
+    let request = events.iter().find(|e| e.event == "request").expect("the request was logged");
+    assert_eq!(request.outcome.as_deref(), Some("served"));
+    assert_eq!(request.reason.as_deref(), Some("deploy"));
+    assert_eq!(request.agent.as_deref(), Some("Codex"));
+}

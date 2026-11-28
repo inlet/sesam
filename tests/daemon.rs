@@ -274,3 +274,22 @@ fn no_warning_when_nothing_was_served() {
 
     assert!(notified(&record).is_empty(), "{:?}", notified(&record));
 }
+
+#[test]
+fn only_requests_are_logged_on_a_clients_behalf() {
+    let sb = Sandbox::new();
+    sb.load(HOUR, fixture("p1"));
+    let event = |kind: &str| sesam::log::Event {
+        time: 10,
+        event: kind.to_string(),
+        reference: Some("op://Private/A/token".to_string()),
+        outcome: Some("served".to_string()),
+        ..sesam::log::Event::default()
+    };
+
+    assert_eq!(sb.request(&Request::Record { event: event("request") }), Ok(Response::Ok));
+    assert!(matches!(sb.request(&Request::Record { event: event("approve") }), Ok(Response::Refused { .. })));
+
+    let kinds: Vec<String> = log::read(&sb.paths()).into_iter().map(|e| e.event).filter(|e| e != "unlock").collect();
+    assert_eq!(kinds, ["request"]);
+}
