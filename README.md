@@ -5,7 +5,7 @@
 <h1 align="center">sesam</h1>
 
 <p align="center">
-  <b>Your agents ask, you approve, sesam keeps the log.</b>
+  <b>Your agents keep working. Your secrets stay scoped.</b>
 </p>
 
 <p align="center">
@@ -39,17 +39,24 @@ https://github.com/user-attachments/assets/09fdf3f8-bcf7-48a7-a3d9-15cfd1196bd5
 
 Coding agents that run unattended get stuck on 1Password: every `op read`
 or `op run` in a project script opens a Touch ID dialog that nobody is there
-to answer. sesam takes that dialog out of agent sessions. You unlock once, in
-your own terminal, with one Touch ID. For up to 12 hours sesam holds the
-values of the secrets you approved in memory and answers the agents' `op`
-calls itself. No agent command ever talks to 1Password.
+to answer. sesam lets them keep working without handing them your vault. You
+unlock once, in your own terminal, with one Touch ID. For up to 12 hours
+sesam holds the values of the secrets you approved in memory and answers the
+agents' `op` calls itself. No agent command ever talks to 1Password.
 
-- **Agents no longer hang.** A call sesam cannot answer fails at once, with
-  one line that says why, and the agent goes on with other work.
-- **Each project gets only what you approved.** A project asks in
-  `.agents/vault.json`; nothing is served until you say yes at an unlock.
-- **Every request is logged** with the reason the agent gave, which agent
-  asked, and its session when the agent gives one.
+- **Your agents keep working.** They do not stop to ask for your
+  authorization each time they need a secret. A call sesam cannot answer
+  fails at once, with one line that says why, and the agent goes on with
+  other work.
+- **Only the entries you approved.** A project lists the 1Password entries
+  it needs in `.agents/vault.json`, and nothing is served until you approve
+  them at an unlock. sesam refuses every other entry in your vaults, and
+  what one project was given stays out of reach of the others.
+- **No secret without a reason.** An agent's shell command has to say why
+  it needs a secret, in `SESAM_REASON`. sesam refuses a command without one.
+- **Every request is logged**, refused ones included, with the reason the
+  agent gave, which agent asked, and its session when the agent gives one.
+  `sesam log` shows it at any time.
 - **sesam keeps no value on disk.** Values live in the memory of a
   background process that stops by itself. Only an agent's own `op read -o`
   or `op inject -o` writes one out, as the real `op` would.
