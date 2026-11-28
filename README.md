@@ -29,6 +29,8 @@
   <a href="#known-limits">Known limits</a>
 </p>
 
+https://github.com/user-attachments/assets/09fdf3f8-bcf7-48a7-a3d9-15cfd1196bd5
+
 ## Why sesam
 
 Coding agents that run unattended get stuck on 1Password: every `op read`
