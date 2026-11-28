@@ -263,7 +263,7 @@ fn refuses_in_agent_session_and_without_a_terminal() {
     inside.in_agent_session = true;
     let mut console = ScriptedConsole::answering(&[]);
     assert_eq!(install(&inside, &mut console), 64);
-    assert_eq!(console.lines, ["sesam: install must be run by the owner, outside Claude Code."]);
+    assert_eq!(console.lines, ["sesam: install must be run by the owner, outside an agent session."]);
 
     let mut console = ScriptedConsole::answering(&[]);
     console.terminal = false;
@@ -279,7 +279,7 @@ fn refuses_in_agent_session_and_without_a_terminal() {
     cmd.arg("install").env("CLAUDECODE", "1").stdin(Stdio::null());
     let out = cmd.output().unwrap();
     assert_eq!(out.status.code(), Some(64));
-    assert_eq!(stderr(&out), "sesam: install must be run by the owner, outside Claude Code.\n");
+    assert_eq!(stderr(&out), "sesam: install must be run by the owner, outside an agent session.\n");
     let mut cmd = sb.sesam();
     cmd.arg("uninstall").stdin(Stdio::null());
     assert_eq!(cmd.output().unwrap().status.code(), Some(64));

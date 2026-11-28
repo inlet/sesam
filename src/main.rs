@@ -17,7 +17,7 @@ fn main() {
         if !sesam::in_agent_session() {
             sesam::handover::hand_over(args);
         }
-        // Inside Claude Code the real `op` is never run: sesam answers.
+        // In an agent session the real `op` is never run: sesam answers.
         exit(sesam::shim::main(args));
     }
 

@@ -14,7 +14,7 @@ const HOW_TO: [&str; 6] = [
     "Inside Claude Code, `op read`, `op run`, `op inject` and `op item get --format json` are answered by sesam, never by 1Password.",
     "Say why in front of a command that needs secrets: SESAM_REASON=\"...\" <command>",
     "Run `sesam check` before a script that needs secrets; exit 0 means they are available.",
-    "A refused call fails at once with `sesam: <word>:`. locked, expired: the owner must run `sesam unlock`. not_approved: add the entry to .agents/vault.json; the owner approves it at the next `sesam unlock`. not_found: the approved item has no such field. no_reason: set SESAM_REASON. no_manifest: this project asks for nothing. unsupported: only the four commands above are answered.",
+    "A refused call fails at once with `sesam: <word>:`. locked, expired: the owner must run `sesam unlock`. not_approved: add the entry to .agents/vault.json; the owner approves it at the next `sesam unlock`. not_found: the approved item has no such field. no_reason: set SESAM_REASON. no_manifest: this project asks for nothing. sandboxed: ask to run the command outside the sandbox. unsupported: only the four commands above are answered.",
     "Never wait or retry after a refusal. Continue with work that needs no secrets and say so in your report.",
     "A program you start outside this session's shell, such as in another terminal with `hc run`, does not carry Claude Code's mark, and its `op` calls would open 1Password and wait for the owner. Start it as: env SESAM_AGENT=1 SESAM_REASON=\"...\" <command>",
 ];

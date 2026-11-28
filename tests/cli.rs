@@ -143,7 +143,7 @@ fn unlock_refuses_in_agent_session_and_without_a_terminal() {
 
     let inside = sesam(&sb, &project, true, &["unlock"]);
     assert_eq!(inside.status.code(), Some(64));
-    assert_eq!(stderr(&inside), "sesam: unlock must be run by the owner, outside Claude Code.\n");
+    assert_eq!(stderr(&inside), "sesam: unlock must be run by the owner, outside an agent session.\n");
 
     // Outside Claude Code, but stdin is not a terminal here.
     let no_terminal = sesam(&sb, &project, false, &["unlock"]);

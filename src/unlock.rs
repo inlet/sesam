@@ -66,7 +66,7 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     let console: &mut dyn Console = &mut Printable(console);
     // An agent must never be able to bring up the 1Password dialog.
     if opts.in_agent_session {
-        console.say("sesam: unlock must be run by the owner, outside Claude Code.");
+        console.say("sesam: unlock must be run by the owner, outside an agent session.");
         return 64;
     }
     if !console.is_terminal() {

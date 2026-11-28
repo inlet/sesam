@@ -182,7 +182,7 @@ fn refuse_who(console: &mut dyn Console, what: &str, in_agent_session: bool) -> 
     // An agent must not be able to put sesam in front of the owner's op,
     // or take it away.
     if in_agent_session {
-        console.say(&format!("sesam: {what} must be run by the owner, outside Claude Code."));
+        console.say(&format!("sesam: {what} must be run by the owner, outside an agent session."));
         return Some(64);
     }
     if !console.is_terminal() {

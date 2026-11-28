@@ -229,7 +229,7 @@ fn other_commands_exit_64_and_name_what_is_available() {
     let whoami = op(&sb, &project, Some("try"), &["whoami"]);
     assert_eq!(
         stderr(&whoami),
-        format!("sesam: unsupported: 'op whoami' is not available inside Claude Code. {AVAILABLE}\n")
+        format!("sesam: unsupported: 'op whoami' is not available to agents. {AVAILABLE}\n")
     );
     // Arguments are never echoed back: they could hold a value.
     let edit = op(&sb, &project, Some("try"), &["item", "edit", "itm2", "password=hunter2"]);
@@ -238,7 +238,7 @@ fn other_commands_exit_64_and_name_what_is_available() {
 
     let version = op(&sb, &project, None, &["--version"]);
     assert_eq!(version.status.code(), Some(0));
-    assert!(stdout(&version).ends_with("(answering for op inside Claude Code)\n"));
+    assert!(stdout(&version).ends_with("(answering op for agents)\n"));
 }
 
 #[test]
@@ -279,11 +279,15 @@ fn a_served_request_is_logged_without_the_value() {
     assert!(served.time > 0);
 }
 
+/// The environment an agent gives a command, the agent the log should name,
+/// and the session it should record.
+type AgentCase<'a> = (&'a [(&'a str, &'a str)], &'a str, Option<&'a str>);
+
 #[test]
 fn the_log_names_the_agent_and_its_session() {
     let sb = Sandbox::new();
     let project = sb.loaded_project("bleep");
-    let cases: [(&[(&str, &str)], &str, Option<&str>); 5] = [
+    let cases: [AgentCase; 5] = [
         (&[("CODEX_THREAD_ID", "thread-2"), ("CODEX_SESSION_ID", "codex-root")], "Codex", Some("codex-root")),
         (&[("CODEX_THREAD_ID", "thread-only")], "Codex", Some("thread-only")),
         (&[("PI_CODING_AGENT", "true"), ("PI_SESSION_ID", "pi-session")], "pi", Some("pi-session")),

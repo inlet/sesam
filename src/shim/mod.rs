@@ -1,4 +1,4 @@
-//! `op` inside Claude Code. The real `op` is never run from here: a call is
+//! `op` in an agent session. The real `op` is never run from here: a call is
 //! answered from the background process or refused at once.
 
 pub mod inject;
@@ -191,7 +191,7 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
         Code::Unsupported => {
             let words = detail.filter(|words| !words.is_empty()).map(|words| format!(" {words}")).unwrap_or_default();
             format!(
-                "'op{words}' is not available inside Claude Code. \
+                "'op{words}' is not available to agents. \
                  Available: read, run, inject, item get --format json."
             )
         }
@@ -223,12 +223,12 @@ pub fn unsupported(words: &str) -> i32 {
     refuse(Code::Unsupported, None, Some(words))
 }
 
-/// Answer an `op` call made inside Claude Code and return the exit code.
+/// Answer an `op` call made by an agent and return the exit code.
 pub fn main(args: Vec<OsString>) -> i32 {
     let args = without_global_flags(args);
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--version") | Some("-v") => {
-            println!("sesam {} (answering for op inside Claude Code)", env!("CARGO_PKG_VERSION"));
+            println!("sesam {} (answering op for agents)", env!("CARGO_PKG_VERSION"));
             0
         }
         Some("read") => read::read(&Context::from_env(), &args[1..]),
