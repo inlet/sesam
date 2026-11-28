@@ -440,3 +440,36 @@ fn a_project_an_agent_asked_from_is_offered_although_no_session_hook_saw_it() {
     assert_eq!(code, 0, "{}", console.text());
     assert!(served(&sb, &asked, TOKEN_REF), "{}", console.text());
 }
+
+#[test]
+fn a_large_log_is_set_aside_and_its_requests_still_count() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let asked = project(&sb, "asked");
+    let elsewhere = sb.git_project("elsewhere");
+    let paths = sb.paths();
+    // One refused request whose reason alone fills the log to the limit.
+    let refusal = Event {
+        time: 10,
+        event: "request".to_string(),
+        project: Some("asked".to_string()),
+        cwd: Some(asked.display().to_string()),
+        reference: Some(TOKEN_REF.to_string()),
+        reason: Some("x".repeat(log::ROTATE_AT as usize)),
+        outcome: Some("locked".to_string()),
+        ..Event::default()
+    };
+    log::append(&paths, &refusal);
+
+    let (code, console) = unlock(&sb, &elsewhere, &[true]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert!(served(&sb, &asked, TOKEN_REF), "{}", console.text());
+    let old = std::fs::read_to_string(paths.old_log_file()).unwrap();
+    assert_eq!(old.lines().count(), 1);
+    assert!(old.len() as u64 > log::ROTATE_AT);
+    let current = std::fs::read_to_string(paths.log_file()).unwrap();
+    let events: Vec<String> =
+        current.lines().map(|line| serde_json::from_str::<Event>(line).unwrap().event).collect();
+    assert_eq!(events, ["approve", "approve", "unlock"]);
+}

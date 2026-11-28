@@ -49,4 +49,14 @@ impl Paths {
     pub fn log_file(&self) -> PathBuf {
         self.state_dir.join("log.jsonl")
     }
+
+    /// The log before the last rotation.
+    pub fn old_log_file(&self) -> PathBuf {
+        self.state_dir.join("log.1.jsonl")
+    }
+
+    /// Held while the log is rotated.
+    pub fn log_lock_file(&self) -> PathBuf {
+        self.state_dir.join("log.lock")
+    }
 }

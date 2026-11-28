@@ -102,7 +102,8 @@ Unlocked until 11:00
   filters: `--refused`, `--project <name>`, `--since 12h`. The log file itself
   (`~/.local/state/sesam/log.jsonl`) also holds which agent asked, its
   session when the agent gives one, the directory and the requesting
-  processes.
+  processes. Once it has reached 4 MB, `sesam unlock` renames it to
+  `log.1.jsonl`, which replaces the one before; `sesam log` shows both.
 
 The values live in the memory of a background process that `sesam unlock`
 starts and that stops by itself at the end of the unlock. sesam itself writes

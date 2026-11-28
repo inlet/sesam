@@ -79,6 +79,9 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     }
 
     let mut store = Store::load(paths);
+    // Before reading, so that every line is read by at least one unlock
+    // before it leaves the previous generation.
+    log::rotate(paths);
     let events = log::read(paths);
     // The project here, and every project an agent asked from. Only Claude
     // Code's session hook tells sesam about a project before it asks.
