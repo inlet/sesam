@@ -92,6 +92,7 @@ pub fn ancestry(max: usize) -> Vec<Proc> {
     parents
 }
 
+#[cfg(target_os = "macos")]
 fn parent_of(pid: i32) -> Option<i32> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -105,6 +106,7 @@ fn parent_of(pid: i32) -> Option<i32> {
     Some(unsafe { info.assume_init() }.pbi_ppid as i32)
 }
 
+#[cfg(target_os = "macos")]
 fn executable_of(pid: i32) -> Option<String> {
     let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer is valid for `buffer.len()` bytes.
@@ -114,6 +116,26 @@ fn executable_of(pid: i32) -> Option<String> {
     }
     buffer.truncate(length as usize);
     String::from_utf8(buffer).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn parent_of(pid: i32) -> Option<i32> {
+    ppid_from_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+#[cfg(target_os = "linux")]
+fn executable_of(pid: i32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()?.into_os_string().into_string().ok()
+}
+
+/// The parent pid in a line of `/proc/<pid>/stat`. The command name, in
+/// parentheses, comes second and may itself hold spaces and parentheses,
+/// so the fields are read from after its last `)`: the state, then the
+/// parent pid.
+#[cfg(any(target_os = "linux", test))]
+fn ppid_from_stat(stat: &str) -> Option<i32> {
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().nth(1)?.parse().ok()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -224,6 +246,27 @@ mod tests {
         assert!(parents[0].exe.starts_with('/'), "exe was {:?}", parents[0].exe);
         assert!(parents.len() <= 8);
         assert_eq!(ancestry(1).len(), 1);
+    }
+
+    #[test]
+    fn the_parent_pid_is_read_after_the_command_name() {
+        assert_eq!(ppid_from_stat("1234 (bash) S 1200 1234 1234 0 -1 4194560"), Some(1200));
+        assert_eq!(ppid_from_stat("88 (two words) S 7 88 88"), Some(7));
+        assert_eq!(ppid_from_stat("77 (a) b (c)) R 42 77 77"), Some(42));
+    }
+
+    #[test]
+    fn a_stat_line_that_makes_no_sense_gives_no_parent() {
+        assert_eq!(ppid_from_stat(""), None);
+        assert_eq!(ppid_from_stat("12 (cut"), None);
+        assert_eq!(ppid_from_stat("12 (x) S"), None);
+        assert_eq!(ppid_from_stat("12 (x) S notanumber"), None);
+    }
+
+    #[test]
+    fn a_process_that_is_gone_has_no_parent_and_no_executable() {
+        assert_eq!(parent_of(i32::MAX), None);
+        assert_eq!(executable_of(i32::MAX), None);
     }
 
     #[test]

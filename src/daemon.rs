@@ -90,13 +90,19 @@ pub fn run(paths: &Paths) -> ! {
 }
 
 /// Best effort: no core dumps and no debugger, so the held values do not
-/// leave this process's memory that way.
+/// leave this process's memory that way. macOS denies debuggers with
+/// `PT_DENY_ATTACH`; Linux makes the process not dumpable, which also keeps
+/// other processes of the same user out of its `/proc` memory and
+/// environment.
 fn harden() {
     let no_core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: plain system calls with valid arguments; failure is ignored.
     unsafe {
         libc::setrlimit(libc::RLIMIT_CORE, &no_core);
+        #[cfg(target_os = "macos")]
         libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0);
+        #[cfg(target_os = "linux")]
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
 }
 
@@ -195,12 +201,39 @@ fn serve(shared: &Shared, mut stream: UnixStream) {
 
 /// Only the owner's own processes may talk to the background process.
 fn same_user(stream: &UnixStream) -> bool {
+    // SAFETY: geteuid has no preconditions.
+    peer_uid(stream) == Some(unsafe { libc::geteuid() })
+}
+
+/// The user id of the process at the other end of the socket.
+#[cfg(target_os = "macos")]
+fn peer_uid(stream: &UnixStream) -> Option<libc::uid_t> {
     let mut uid: libc::uid_t = 0;
     let mut gid: libc::gid_t = 0;
     // SAFETY: the descriptor is open and both pointers are valid.
     let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-    // SAFETY: geteuid has no preconditions.
-    result == 0 && uid == unsafe { libc::geteuid() }
+    (result == 0).then_some(uid)
+}
+
+/// The user id of the process at the other end of the socket.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> Option<libc::uid_t> {
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let size = std::mem::size_of::<libc::ucred>();
+    let mut len = size as libc::socklen_t;
+    // SAFETY: the descriptor is open, `cred` is a ucred of `len` bytes and
+    // `len` is valid for writing.
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    // Only a call that filled the whole struct says who the peer is.
+    (result == 0 && len as usize == size).then_some(cred.uid)
 }
 
 fn answer(shared: &Shared, request: Request) -> Response {
@@ -359,5 +392,13 @@ mod tests {
         assert!(!should_warn(5000, 5000 + 1700, Some(1000), false)); // last use over an hour ago
         assert!(!should_warn(1000, 1000 + 1700, Some(900), true)); // already warned
         assert!(!should_warn(3000, 3000, Some(2900), false)); // already over
+    }
+
+    #[test]
+    fn a_peer_of_the_same_user_is_recognised() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        // SAFETY: geteuid has no preconditions.
+        assert_eq!(peer_uid(&ours), Some(unsafe { libc::geteuid() }));
+        assert!(same_user(&ours));
     }
 }
