@@ -448,6 +448,15 @@ fn a_reinstall_does_not_promise_a_hook_or_backup_it_will_not_make() {
 const LOG_IN_AGAIN: &str =
     "Installed. Log in again so that agents reach sesam's op, then run `sesam unlock` when agents need secrets.";
 
+/// How the owner can tell that the drop-in took effect, and what to do when
+/// the session does not read it.
+const CHECK_AFTER_LOGIN: &str = "Note: after you log in again, `command -v op` should show the op in \
+                                 ~/.local/share/sesam/bin. If it shows another, your session does not read \
+                                 ~/.config/uwsm/env.d: put ~/.local/share/sesam/bin first on your PATH yourself.";
+
+const INSTALLED: &str =
+    "Installed. New agent sessions use it from now on; run `sesam unlock` when agents need secrets.";
+
 #[test]
 fn install_on_omarchy_puts_op_in_its_own_directory() {
     let sb = Sandbox::new();
@@ -473,6 +482,7 @@ fn install_on_omarchy_puts_op_in_its_own_directory() {
         "{text}"
     );
     assert!(!text.contains("is not ahead of"), "{text}");
+    assert!(console.lines.iter().any(|line| line == CHECK_AFTER_LOGIN), "{text}");
     assert_eq!(console.lines.last().unwrap(), LOG_IN_AGAIN);
 }
 
@@ -512,6 +522,9 @@ fn a_reinstall_on_omarchy_keeps_what_is_there() {
     assert_eq!(fs::read_to_string(dropin(&sb)).unwrap(), UWSM_DROPIN);
     assert_eq!(fs::read_link(own_op(&sb)).unwrap(), sb.home.join(".local/bin/sesam"));
     assert_eq!(settings(&sb)["hooks"]["SessionStart"].as_array().unwrap(), &[our_entry(&sb)]);
+    // The drop-in already took effect: no new login is needed.
+    assert_eq!(again.lines.last().unwrap(), INSTALLED, "{}", again.text());
+    assert!(!again.lines.iter().any(|line| line == CHECK_AFTER_LOGIN), "{}", again.text());
 }
 
 #[test]

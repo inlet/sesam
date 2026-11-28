@@ -51,7 +51,8 @@ real `op` in `/usr/bin` would come first. There `sesam install` links
 `~/.local/share/sesam/bin/op` to sesam instead, and adds
 `~/.config/uwsm/env.d/50-sesam`, which puts that directory first on `PATH`.
 Everything else in `~/.local/bin` keeps its place. It takes effect when you log
-in again, and `sesam uninstall` removes both.
+in again; `command -v op` then shows the op in `~/.local/share/sesam/bin`.
+`sesam uninstall` removes both.
 
 Afterwards it checks that `op` outside Claude Code still answers like the
 real one, and takes the link and the hook out again if it does not.

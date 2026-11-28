@@ -501,11 +501,22 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
             real_dir.display()
         ));
     }
+    // The drop-in only takes effect at a new login, unless an earlier one
+    // already put sesam's own directory first. Not every session reads it,
+    // so the owner is told how to check.
+    let needs_login = own_dir && !ahead(opts.path.as_deref(), &places.own_bin, real_dir);
+    if needs_login {
+        console.say(
+            "Note: after you log in again, `command -v op` should show the op in ~/.local/share/sesam/bin. \
+             If it shows another, your session does not read ~/.config/uwsm/env.d: \
+             put ~/.local/share/sesam/bin first on your PATH yourself.",
+        );
+    }
     // Last: until the hand-over is known to work, no agent is told about sesam.
     if let Err(error) = write_skill(&places) {
         console.say(&format!("Note: the skill for other agents could not be written: {error}."));
     }
-    console.say(if own_dir {
+    console.say(if needs_login {
         "Installed. Log in again so that agents reach sesam's op, then run `sesam unlock` when agents need secrets."
     } else {
         "Installed. New agent sessions use it from now on; run `sesam unlock` when agents need secrets."
