@@ -159,6 +159,24 @@ fn lock_wipes_and_then_reports_locked() {
 }
 
 #[test]
+fn forget_drops_one_project_and_keeps_the_others_unlocked() {
+    let sb = Sandbox::new();
+    let mut projects = fixture("p1");
+    projects.extend(fixture("p2"));
+    sb.load(HOUR, projects);
+
+    assert_eq!(sb.request(&Request::Forget { project: "p1".into() }), Ok(Response::Ok));
+
+    let refused = Response::Refused { code: Code::NotApproved, reference: Some(TOKEN_REF.into()) };
+    assert_eq!(sb.request(&resolve("p1", &[TOKEN_REF])), Ok(refused));
+    assert_eq!(sb.request(&resolve("p2", &[TOKEN_REF])), Ok(Response::Values { values: vec![secret(TOKEN_VALUE)] }));
+    let (_, _, projects) = status(&sb);
+    assert_eq!(projects.iter().map(|project| project.id.as_str()).collect::<Vec<_>>(), ["p2"]);
+    // A project that holds nothing has nothing to drop.
+    assert_eq!(sb.request(&Request::Forget { project: "p1".into() }), Ok(Response::Ok));
+}
+
+#[test]
 fn silent_client_does_not_block_others() {
     let sb = Sandbox::new();
     sb.load(HOUR, fixture("p1"));

@@ -158,6 +158,27 @@ fn unlock_refuses_in_agent_session_and_without_a_terminal() {
 }
 
 #[test]
+fn forget_through_the_binary() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+
+    let inside = sesam(&sb, &project, true, &["forget"]);
+    assert_eq!(inside.status.code(), Some(64));
+    assert_eq!(stderr(&inside), "sesam: forget must be run by the owner, outside an agent session.\n");
+
+    // Outside Claude Code, but stdin is not a terminal here.
+    let no_terminal = sesam(&sb, &project, false, &["forget", "--project", "bleep"]);
+    assert_eq!(no_terminal.status.code(), Some(64));
+    assert_eq!(stderr(&no_terminal), "sesam: forget needs an interactive terminal.\n");
+
+    for wrong in [&["forget", "--project"][..], &["forget", "bleep"], &["forget", "--refused"]] {
+        let out = sesam(&sb, &project, false, wrong);
+        assert_eq!(out.status.code(), Some(64), "{wrong:?}");
+        assert!(stderr(&out).contains("usage"), "{wrong:?}: {}", stderr(&out));
+    }
+}
+
+#[test]
 fn usage_and_version() {
     let sb = Sandbox::new();
 
@@ -166,7 +187,7 @@ fn usage_and_version() {
 
     let help = sesam(&sb, &sb.home, false, &["--help"]);
     assert_eq!(help.status.code(), Some(0));
-    for word in ["unlock", "lock", "status", "check", "log"] {
+    for word in ["unlock", "lock", "status", "check", "log", "forget"] {
         assert!(stdout(&help).contains(word), "usage misses {word}");
     }
 
