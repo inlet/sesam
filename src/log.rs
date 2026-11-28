@@ -69,13 +69,59 @@ pub fn append(paths: &Paths, event: &Event) -> bool {
     }
 }
 
-/// All events in the order they were written. Lines that do not parse are
-/// skipped.
+/// All events in the order they were written: the previous generation,
+/// then the current log. Lines that do not parse are skipped.
 pub fn read(paths: &Paths) -> Vec<Event> {
-    let Ok(text) = std::fs::read_to_string(paths.log_file()) else {
-        return Vec::new();
-    };
-    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    let mut events = Vec::new();
+    for file in [paths.old_log_file(), paths.log_file()] {
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        events.extend(text.lines().filter_map(|line| serde_json::from_str::<Event>(line).ok()));
+    }
+    events
+}
+
+/// From this size on, `sesam unlock` makes the log the previous generation.
+pub const ROTATE_AT: u64 = 4 * 1024 * 1024;
+
+/// Once the log has reached `ROTATE_AT` bytes, make it the previous
+/// generation, replacing the one before. It is renamed, never rewritten: a
+/// writer that opened the log just before still puts its line in, now in
+/// the previous generation. Only `sesam unlock` rotates.
+pub fn rotate(paths: &Paths) {
+    rotate_at(paths, ROTATE_AT);
+}
+
+/// The rotation lock, held until the returned file is dropped.
+fn lock(paths: &Paths) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(paths.log_lock_file())
+        .ok()?;
+    loop {
+        // SAFETY: the descriptor belongs to `file`, which stays open.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Some(file);
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+}
+
+fn rotate_at(paths: &Paths, limit: u64) {
+    // Two unlocks at once can both find the log too large. The size is
+    // looked at under the lock, so the second one cannot put the fresh log
+    // the first one left over the previous generation.
+    let Some(_lock) = lock(paths) else { return };
+    if std::fs::metadata(paths.log_file()).is_ok_and(|log| log.len() >= limit) {
+        let _ = std::fs::rename(paths.log_file(), paths.old_log_file());
+    }
 }
 
 /// This process's parents, nearest first, at most `max` of them.
@@ -237,6 +283,78 @@ mod tests {
 
         let times: Vec<u64> = read(&paths).iter().map(|e| e.time).collect();
         assert_eq!(times, [1, 2]);
+    }
+
+    #[test]
+    fn read_takes_the_previous_generation_first() {
+        let (_dir, paths) = temp_paths();
+        append(&paths, &request(1, "bleep", "served"));
+        fs::rename(paths.log_file(), paths.old_log_file()).unwrap();
+        append(&paths, &request(2, "bleep", "locked"));
+
+        let times: Vec<u64> = read(&paths).iter().map(|e| e.time).collect();
+        assert_eq!(times, [1, 2]);
+    }
+
+    /// The times of the events in one log file.
+    fn times_in(file: std::path::PathBuf) -> Vec<u64> {
+        let text = fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        text.lines().map(|line| serde_json::from_str::<Event>(line).unwrap().time).collect()
+    }
+
+    #[test]
+    fn a_log_that_reached_the_limit_replaces_the_previous_generation() {
+        let (_dir, paths) = temp_paths();
+        append(&paths, &request(1, "bleep", "served"));
+        fs::rename(paths.log_file(), paths.old_log_file()).unwrap();
+        append(&paths, &request(2, "bleep", "served"));
+        append(&paths, &request(3, "bleep", "locked"));
+        let size = fs::metadata(paths.log_file()).unwrap().len();
+
+        rotate_at(&paths, size);
+        append(&paths, &request(4, "bleep", "served"));
+
+        assert_eq!(times_in(paths.old_log_file()), [2, 3]);
+        assert_eq!(times_in(paths.log_file()), [4]);
+    }
+
+    #[test]
+    fn a_log_below_the_limit_stays() {
+        let (_dir, paths) = temp_paths();
+        append(&paths, &request(1, "bleep", "served"));
+        let size = fs::metadata(paths.log_file()).unwrap().len();
+
+        rotate_at(&paths, size + 1);
+
+        assert!(!paths.old_log_file().exists());
+        assert_eq!(times_in(paths.log_file()), [1]);
+    }
+
+    /// Two unlocks at once both see a log that is too large. The second
+    /// must not put the fresh, small log over the previous generation.
+    #[test]
+    fn a_rotation_waits_for_the_lock_and_looks_again() {
+        let (_dir, paths) = temp_paths();
+        append(&paths, &request(1, "bleep", "served"));
+        append(&paths, &request(2, "bleep", "served"));
+        let size = fs::metadata(paths.log_file()).unwrap().len();
+
+        let held = lock(&paths).unwrap();
+        let second = {
+            let paths = paths.clone();
+            std::thread::spawn(move || rotate_at(&paths, size))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!paths.old_log_file().exists(), "rotated without the lock");
+
+        // The first unlock rotates, then an agent writes a line.
+        fs::rename(paths.log_file(), paths.old_log_file()).unwrap();
+        append(&paths, &request(3, "bleep", "served"));
+        drop(held);
+        second.join().unwrap();
+
+        assert_eq!(times_in(paths.old_log_file()), [1, 2]);
+        assert_eq!(times_in(paths.log_file()), [3]);
     }
 
     #[test]
