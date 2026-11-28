@@ -18,13 +18,19 @@ agent that deliberately works around sesam can. What you get is that agents
 no longer hang, that each project can only use what you approved for it, and
 that every request is logged with the reason the agent gave.
 
-It works for Claude Code on macOS. Other agents, Linux and Windows are not
-supported yet.
+It works for Claude Code on macOS and on Linux, Omarchy included. Windows is
+not supported yet.
 
 ## Install
 
 You need Rust (1.84 or newer) and 1Password's `op` with the desktop app
 integration.
+
+On Linux the 1Password desktop app must run with its CLI integration turned on
+(Settings > Developer). It asks with your system's authentication, your
+password or fingerprint, instead of Touch ID. The notification before an
+unlock ends needs `notify-send` (`libnotify-bin` on Debian and Ubuntu);
+without it there is none.
 
 ```sh
 cargo build --release
@@ -39,6 +45,13 @@ asks before doing it:
   `PATH`;
 - it adds a `SessionStart` hook to `~/.claude/settings.json` and keeps a copy
   of that file as `settings.json.sesam-backup`.
+
+Omarchy puts `~/.local/bin` behind the system directories on purpose, so the
+real `op` in `/usr/bin` would come first. There `sesam install` links
+`~/.local/share/sesam/bin/op` to sesam instead, and adds
+`~/.config/uwsm/env.d/50-sesam`, which puts that directory first on `PATH`.
+Everything else in `~/.local/bin` keeps its place. It takes effect when you log
+in again, and `sesam uninstall` removes both.
 
 Afterwards it checks that `op` outside Claude Code still answers like the
 real one, and takes the link and the hook out again if it does not.
@@ -186,3 +199,5 @@ secret it adds the entry to `.claude/vault.json`; you see it at your next
 - Variables inside a reference in an env file (`op://$VAULT/...`) are not
   expanded by `op run`.
 - sesam uses the 1Password account that `op` picks by default.
+- On Omarchy an agent in an SSH session reaches the real `op`: the drop-in only
+  reaches the desktop session.
