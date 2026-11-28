@@ -120,7 +120,8 @@ fn executable_of(pid: i32) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn parent_of(pid: i32) -> Option<i32> {
-    ppid_from_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    // Not always UTF-8: the kernel cuts the command name at 15 bytes.
+    ppid_from_stat(&String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/stat")).ok()?))
 }
 
 #[cfg(target_os = "linux")]
@@ -246,6 +247,23 @@ mod tests {
         assert!(parents[0].exe.starts_with('/'), "exe was {:?}", parents[0].exe);
         assert!(parents.len() <= 8);
         assert_eq!(ancestry(1).len(), 1);
+    }
+
+    /// The kernel cuts a command name at 15 bytes, also inside a character,
+    /// so the stat line need not be UTF-8.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_name_cut_inside_a_character_still_has_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("é".repeat(9));
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut child = std::process::Command::new(&program).arg("5").spawn().unwrap();
+
+        let parent = parent_of(child.id() as i32);
+
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(parent, Some(std::process::id() as i32));
     }
 
     #[test]
