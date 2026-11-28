@@ -19,6 +19,8 @@ usage: sesam <command>
 
   unlock [--for <4h|90m>]   approve what projects ask for and unlock it (at most 12h)
   lock                      wipe everything that is unlocked, now
+  forget [--project <name>]
+                            take back a project's approvals; the next unlock asks again
   status                    locked or unlocked, until when, for which projects
   check                     can the project in this directory use its secrets now?
   log [--project <name>] [--since <4h|90m>] [--refused]
@@ -50,6 +52,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     match command.to_str() {
         Some("unlock") => unlock(parser),
         Some("lock") => lock(),
+        Some("forget") => forget(parser),
         Some("status") => status(),
         Some("check") => check(),
         Some("log") => show_log(parser),
@@ -175,6 +178,27 @@ fn unlock(mut parser: lexopt::Parser) -> i32 {
         real_op: handover::real_op(),
     };
     unlock::run(&Paths::from_env(), &opts, &mut Terminal)
+}
+
+fn forget(mut parser: lexopt::Parser) -> i32 {
+    let mut project = None;
+    loop {
+        match parser.next() {
+            Ok(Some(Long("project"))) => match parser.value().ok().and_then(|value| value.into_string().ok()) {
+                Some(name) => project = Some(name),
+                None => return usage_error(None),
+            },
+            Ok(None) => break,
+            _ => return usage_error(None),
+        }
+    }
+
+    let opts = crate::forget::ForgetOpts {
+        in_agent_session: crate::in_agent_session(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+        project,
+    };
+    crate::forget::run(&Paths::from_env(), &opts, &mut Terminal)
 }
 
 fn lock() -> i32 {

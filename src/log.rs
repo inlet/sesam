@@ -4,8 +4,9 @@
 use crate::paths::Paths;
 use serde::{Deserialize, Serialize};
 
-/// One line of the log. `event` is `request`, `unlock`, `approve`, `lock` or
-/// `expire`. For a request, `outcome` is `served` or a refusal code.
+/// One line of the log. `event` is `request`, `unlock`, `approve`, `forget`,
+/// `lock` or `expire`. For a request, `outcome` is `served` or a refusal
+/// code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     /// Seconds since the Unix epoch.

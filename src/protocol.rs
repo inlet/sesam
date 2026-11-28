@@ -17,6 +17,9 @@ pub enum Request {
     Status,
     /// Wipe everything and stop.
     Lock,
+    /// Wipe one project's values; the others stay unlocked. Sent by
+    /// `sesam forget`.
+    Forget { project: String },
     /// Write a request event to the log for a client that may not write
     /// the log itself, such as a command in Codex's sandbox.
     Record { event: crate::log::Event },

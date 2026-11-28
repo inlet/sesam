@@ -41,7 +41,7 @@ pub struct UnlockOpts {
 /// manifests and the reasons in the log. A control character in them could
 /// rewrite the very lines the owner reads before approving, so none reaches
 /// the terminal.
-struct Printable<'a>(&'a mut dyn Console);
+pub(crate) struct Printable<'a>(pub(crate) &'a mut dyn Console);
 
 fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { char::REPLACEMENT_CHARACTER } else { c }).collect()

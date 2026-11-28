@@ -371,9 +371,9 @@ fn write_settings(places: &Places, settings: &Value) -> io::Result<()> {
     fs::rename(&temp, &places.settings)
 }
 
-fn refuse_who(console: &mut dyn Console, what: &str, in_agent_session: bool) -> Option<i32> {
+pub(crate) fn refuse_who(console: &mut dyn Console, what: &str, in_agent_session: bool) -> Option<i32> {
     // An agent must not be able to put sesam in front of the owner's op,
-    // or take it away.
+    // take it away, or take back what the owner approved.
     if in_agent_session {
         console.say(&format!("sesam: {what} must be run by the owner, outside an agent session."));
         return Some(64);
