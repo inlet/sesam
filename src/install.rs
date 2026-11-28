@@ -1,10 +1,14 @@
 //! `sesam install` and `sesam uninstall`. Installing puts sesam in front of
 //! the owner's own `op`, so it shows what it will change, asks first, and
 //! checks afterwards that the owner's `op` still answers as before.
+//!
+//! sesam's `op` is `~/.local/bin/op` wherever `~/.local/bin` comes before the
+//! real `op` on `PATH`. Omarchy puts `~/.local/bin` last on purpose, so there
+//! sesam's `op` gets a directory of its own, which a uwsm drop-in puts first.
 
 use crate::unlock::Console;
 use serde_json::{json, Value};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -19,8 +23,21 @@ pub struct InstallOpts {
     pub in_agent_session: bool,
     /// The real `op`, when one was found.
     pub real_op: Option<PathBuf>,
-    /// The owner's `PATH`, to warn when `~/.local/bin` is not in front.
+    /// The owner's `PATH`, to see whether `~/.local/bin` comes before the
+    /// real `op`.
     pub path: Option<OsString>,
+    /// Whether uwsm runs the owner's session (Omarchy), so that a drop-in in
+    /// `~/.config/uwsm/env.d` reaches every program of the session.
+    pub uwsm: bool,
+}
+
+/// The uwsm drop-in that puts sesam's own directory first on `PATH`.
+pub const UWSM_DROPIN: &str = "# Put sesam's op ahead of the real one, written by `sesam install`.\n\
+                               export PATH=\"$HOME/.local/share/sesam/bin:$PATH\"\n";
+
+/// True when an executable `uwsm` is in one of the directories of `path`.
+pub fn has_uwsm(path: &OsStr) -> bool {
+    std::env::split_paths(path).any(|dir| crate::handover::is_executable(&dir.join("uwsm")))
 }
 
 /// Where everything goes, below one home directory.
@@ -28,6 +45,11 @@ struct Places {
     bin: PathBuf,
     sesam: PathBuf,
     op: PathBuf,
+    /// sesam's own directory for `op`, where `~/.local/bin` comes last.
+    own_bin: PathBuf,
+    own_op: PathBuf,
+    /// The uwsm drop-in that puts `own_bin` first on `PATH`.
+    dropin: PathBuf,
     settings: PathBuf,
     backup: PathBuf,
     /// Where agents other than Claude Code find sesam's skill.
@@ -37,10 +59,14 @@ struct Places {
 impl Places {
     fn below(home: &Path) -> Places {
         let bin = home.join(".local/bin");
+        let own_bin = home.join(".local/share/sesam/bin");
         Places {
             sesam: bin.join("sesam"),
             op: bin.join("op"),
             bin,
+            own_op: own_bin.join("op"),
+            own_bin,
+            dropin: home.join(".config/uwsm/env.d/50-sesam"),
             settings: home.join(".claude/settings.json"),
             backup: home.join(".claude/settings.json.sesam-backup"),
             skill_dir: home.join(".agents/skills/sesam"),
@@ -131,7 +157,80 @@ pub fn remove_hook(settings: &mut Value, command: &str) -> bool {
     true
 }
 
-/// What sits at `~/.local/bin/op`.
+/// Where sesam's `op` goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Placement {
+    /// `~/.local/bin/op`, a link to `sesam` next to it.
+    LocalBin,
+    /// `~/.local/share/sesam/bin/op`, put first on `PATH` by the uwsm drop-in.
+    OwnDir,
+}
+
+impl Placement {
+    /// Where `~/.local/bin` already comes before the real `op` (or nothing
+    /// says otherwise), sesam's `op` goes there. Where it does not and uwsm
+    /// runs the session, it goes in sesam's own directory. Otherwise it still
+    /// goes in `~/.local/bin`, and the owner is told to change `PATH`.
+    fn choose(opts: &InstallOpts, places: &Places, real_dir: &Path) -> Placement {
+        if !ahead(opts.path.as_deref(), &places.bin, real_dir) && opts.uwsm {
+            Placement::OwnDir
+        } else {
+            Placement::LocalBin
+        }
+    }
+
+    fn dir(self, places: &Places) -> &Path {
+        match self {
+            Placement::LocalBin => &places.bin,
+            Placement::OwnDir => &places.own_bin,
+        }
+    }
+
+    fn op(self, places: &Places) -> &Path {
+        match self {
+            Placement::LocalBin => &places.op,
+            Placement::OwnDir => &places.own_op,
+        }
+    }
+
+    /// What the link points at: next to the program a plain name will do.
+    fn target(self, places: &Places) -> PathBuf {
+        match self {
+            Placement::LocalBin => PathBuf::from("sesam"),
+            Placement::OwnDir => places.sesam.clone(),
+        }
+    }
+
+    /// The link as the owner reads it.
+    fn shown(self) -> &'static str {
+        match self {
+            Placement::LocalBin => "~/.local/bin/op",
+            Placement::OwnDir => "~/.local/share/sesam/bin/op",
+        }
+    }
+
+    fn state(self, places: &Places) -> Link {
+        match self {
+            Placement::LocalBin => link_state(&places.op, &[Path::new("sesam"), &places.sesam]),
+            Placement::OwnDir => link_state(&places.own_op, &[&places.sesam]),
+        }
+    }
+}
+
+/// Whether `bin` comes before `real_dir` on `path`. Without a `PATH` to go
+/// by, it is taken to come first.
+fn ahead(path: Option<&OsStr>, bin: &Path, real_dir: &Path) -> bool {
+    let Some(path) = path else { return true };
+    let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let position = |dir: &Path| dirs.iter().position(|entry| entry == dir);
+    match (position(bin), position(real_dir)) {
+        (Some(ours), Some(theirs)) => ours < theirs,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// What sits where sesam's `op` goes, or where its drop-in goes.
 #[derive(PartialEq)]
 enum Link {
     Absent,
@@ -139,14 +238,34 @@ enum Link {
     SomeoneElses,
 }
 
-fn link_state(places: &Places) -> Link {
-    let Ok(meta) = fs::symlink_metadata(&places.op) else { return Link::Absent };
+/// A link is sesam's when it points at one of `ours`.
+fn link_state(link: &Path, ours: &[&Path]) -> Link {
+    let Ok(meta) = fs::symlink_metadata(link) else { return Link::Absent };
     if !meta.file_type().is_symlink() {
         return Link::SomeoneElses;
     }
-    match fs::read_link(&places.op) {
-        Ok(target) if target == Path::new("sesam") || target == places.sesam => Link::Ours,
+    match fs::read_link(link) {
+        Ok(target) if ours.contains(&target.as_path()) => Link::Ours,
         _ => Link::SomeoneElses,
+    }
+}
+
+/// The drop-in is sesam's when it starts with sesam's own first line.
+fn dropin_state(places: &Places) -> Link {
+    match fs::read_to_string(&places.dropin) {
+        Ok(text) if text.lines().next() == UWSM_DROPIN.lines().next() => Link::Ours,
+        Ok(_) => Link::SomeoneElses,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Link::Absent,
+        Err(_) => Link::SomeoneElses,
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn listed(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -198,12 +317,20 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     }
     let places = Places::below(&opts.home);
     let command = hook_command(&opts.home);
+    let real_dir = opts.real_op.as_deref().and_then(Path::parent).unwrap_or(Path::new("/"));
+    let placement = Placement::choose(opts, &places, real_dir);
+    let own_dir = placement == Placement::OwnDir;
 
     // Everything that could stop the install is checked before anything
     // is changed.
-    let link = link_state(&places);
+    let link = placement.state(&places);
     if link == Link::SomeoneElses {
-        console.say("sesam: ~/.local/bin/op already exists and is not sesam's. Nothing was changed.");
+        console.say(&format!("sesam: {} already exists and is not sesam's. Nothing was changed.", placement.shown()));
+        return 70;
+    }
+    let dropin = if own_dir { dropin_state(&places) } else { Link::Absent };
+    if dropin == Link::SomeoneElses {
+        console.say("sesam: ~/.config/uwsm/env.d/50-sesam already exists and is not sesam's. Nothing was changed.");
         return 70;
     }
     let Some(real_op) = &opts.real_op else {
@@ -225,7 +352,14 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
 
     console.say("sesam will:");
     console.say(&format!("  copy  {} to ~/.local/bin/sesam", opts.exe.display()));
-    console.say("  link  ~/.local/bin/op to sesam");
+    console.say(&format!("  link  {} to sesam", placement.shown()));
+    if own_dir {
+        console.say(if dropin == Link::Ours {
+            "  keep  ~/.config/uwsm/env.d/50-sesam (already there)"
+        } else {
+            "  add   ~/.config/uwsm/env.d/50-sesam, so that op finds sesam first from your next login"
+        });
+    }
     if already_hooked {
         // Nothing is written to the settings then, and no backup is made.
         console.say("  keep  the SessionStart hook in ~/.claude/settings.json (already there)");
@@ -263,18 +397,44 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         return 70;
     }
 
+    let op = placement.op(&places);
     let made_link = link == Link::Absent;
     if made_link {
-        if let Err(error) = std::os::unix::fs::symlink("sesam", &places.op) {
-            console.say(&format!("sesam: ~/.local/bin/op could not be linked: {error}."));
+        let linked = (|| -> io::Result<()> {
+            fs::create_dir_all(placement.dir(&places))?;
+            std::os::unix::fs::symlink(placement.target(&places), op)
+        })();
+        if let Err(error) = linked {
+            console.say(&format!("sesam: {} could not be linked: {error}.", placement.shown()));
             return 70;
         }
     }
-    let undo_link = |places: &Places| {
+    let made_dropin = own_dir && dropin == Link::Absent;
+    // What this run made goes again when a later step fails.
+    let undo = |places: &Places| {
         if made_link {
-            let _ = fs::remove_file(&places.op);
+            let _ = fs::remove_file(op);
+        }
+        if made_dropin {
+            let _ = fs::remove_file(&places.dropin);
         }
     };
+
+    if made_dropin {
+        let written = (|| -> io::Result<()> {
+            if let Some(dir) = places.dropin.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::write(&places.dropin, UWSM_DROPIN)
+        })();
+        if let Err(error) = written {
+            undo(&places);
+            console.say(&format!(
+                "sesam: ~/.config/uwsm/env.d/50-sesam could not be written: {error}. The link was taken out again."
+            ));
+            return 70;
+        }
+    }
 
     if !already_hooked {
         let written = (|| -> io::Result<()> {
@@ -284,7 +444,7 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
             write_settings(&places, &settings)
         })();
         if let Err(error) = written {
-            undo_link(&places);
+            undo(&places);
             console.say(&format!("sesam: ~/.claude/settings.json could not be written: {error}. The link was taken out again."));
             return 70;
         }
@@ -293,15 +453,14 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     // The owner's own `op` must answer exactly as before. Ask the installed
     // one and the real one for their version, outside any agent session,
     // with a PATH that holds only the two.
-    let real_dir = real_op.parent().unwrap_or(Path::new("/"));
-    let mut check = Command::new(&places.op);
+    let mut check = Command::new(op);
     for mark in crate::MARKS {
         check.env_remove(mark);
     }
     let through_sesam = check
         .arg("--version")
         .env_remove("SESAM_REAL_OP")
-        .env("PATH", format!("{}:{}", places.bin.display(), real_dir.display()))
+        .env("PATH", format!("{}:{}", placement.dir(&places).display(), real_dir.display()))
         .stdin(Stdio::null())
         .output();
     let directly = Command::new(real_op).arg("--version").stdin(Stdio::null()).output();
@@ -311,44 +470,46 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     );
     if !same_answer {
         // As long as the link is there, the owner's own `op` is broken.
-        // It goes, also when an earlier install made it.
-        let _ = fs::remove_file(&places.op);
-        let mut message =
-            "sesam: the installed op did not answer like the real op, so the link was taken out again.".to_string();
+        // It goes, also when an earlier install made it, and so does the
+        // drop-in that points at it.
+        let _ = fs::remove_file(op);
+        let mut removed = vec!["the link"];
+        if own_dir {
+            let _ = fs::remove_file(&places.dropin);
+            removed.push("the drop-in");
+        }
         if !already_hooked {
             let _ = match &original_text {
                 Some(text) => fs::write(&places.settings, text),
                 None => fs::remove_file(&places.settings),
             };
-            message = "sesam: the installed op did not answer like the real op, so the link and the hook were taken out again."
-                .to_string();
+            removed.push("the hook");
         }
-        console.say(&message);
+        console.say(&format!(
+            "sesam: the installed op did not answer like the real op, so {} {} taken out again.",
+            listed(&removed),
+            if removed.len() == 1 { "was" } else { "were" }
+        ));
         return 70;
     }
 
     // For agents to reach sesam first, its directory must come first.
-    if let Some(path) = &opts.path {
-        let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
-        let position = |dir: &Path| dirs.iter().position(|entry| entry == dir);
-        let in_front = match (position(&places.bin), position(real_dir)) {
-            (Some(ours), Some(theirs)) => ours < theirs,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        if !in_front {
-            console.say(&format!(
-                "Note: ~/.local/bin is not ahead of {} on your PATH, so `op` still reaches the real op first. \
-                 Put ~/.local/bin in front for sesam to answer agents.",
-                real_dir.display()
-            ));
-        }
+    if !own_dir && !ahead(opts.path.as_deref(), &places.bin, real_dir) {
+        console.say(&format!(
+            "Note: ~/.local/bin is not ahead of {} on your PATH, so `op` still reaches the real op first. \
+             Put ~/.local/bin in front for sesam to answer agents.",
+            real_dir.display()
+        ));
     }
     // Last: until the hand-over is known to work, no agent is told about sesam.
     if let Err(error) = write_skill(&places) {
         console.say(&format!("Note: the skill for other agents could not be written: {error}."));
     }
-    console.say("Installed. New agent sessions use it from now on; run `sesam unlock` when agents need secrets.");
+    console.say(if own_dir {
+        "Installed. Log in again so that agents reach sesam's op, then run `sesam unlock` when agents need secrets."
+    } else {
+        "Installed. New agent sessions use it from now on; run `sesam unlock` when agents need secrets."
+    });
     0
 }
 
@@ -359,11 +520,13 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
     let places = Places::below(home);
     let command = hook_command(home);
 
-    let our_link = link_state(&places) == Link::Ours;
+    let our_link = Placement::LocalBin.state(&places) == Link::Ours;
+    let our_own_link = Placement::OwnDir.state(&places) == Link::Ours;
+    let our_dropin = dropin_state(&places) == Link::Ours;
     let our_program = places.sesam.exists();
     let our_skill = places.skill_dir.join("SKILL.md").exists();
     let settings = read_settings(&places).ok().filter(|(_, settings)| hook_present(settings, &command));
-    if !our_link && !our_program && !our_skill && settings.is_none() {
+    if !our_link && !our_own_link && !our_dropin && !our_program && !our_skill && settings.is_none() {
         console.say("Nothing of sesam is installed.");
         return 0;
     }
@@ -371,6 +534,12 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
     console.say("sesam will:");
     if our_link {
         console.say("  remove  ~/.local/bin/op (the link to sesam)");
+    }
+    if our_own_link {
+        console.say("  remove  ~/.local/share/sesam/bin/op (the link to sesam)");
+    }
+    if our_dropin {
+        console.say("  remove  ~/.config/uwsm/env.d/50-sesam");
     }
     if our_program {
         console.say("  remove  ~/.local/bin/sesam");
@@ -387,10 +556,21 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
         return 0;
     }
 
-    // The link first: from that moment `op` is the real one again.
+    // The links first: from that moment `op` is the real one again.
     let mut failed = false;
     if our_link {
         failed |= fs::remove_file(&places.op).is_err();
+    }
+    if our_own_link {
+        failed |= fs::remove_file(&places.own_op).is_err();
+        // Only when nothing else was put there.
+        let _ = fs::remove_dir(&places.own_bin);
+        if let Some(share) = places.own_bin.parent() {
+            let _ = fs::remove_dir(share);
+        }
+    }
+    if our_dropin {
+        failed |= fs::remove_file(&places.dropin).is_err();
     }
     if let Some((_, mut settings)) = settings {
         remove_hook(&mut settings, &command);

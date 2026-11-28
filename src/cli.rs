@@ -67,12 +67,15 @@ fn home() -> PathBuf {
 
 fn install() -> i32 {
     let home = home();
+    let path = std::env::var_os("PATH");
     let opts = crate::install::InstallOpts {
         exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sesam")),
         in_agent_session: crate::in_agent_session(),
         // An earlier install of sesam is not the real op.
         real_op: handover::real_op_other_than(&home.join(".local/bin/sesam")),
-        path: std::env::var_os("PATH"),
+        // uwsm runs Omarchy's session; on macOS it plays no part.
+        uwsm: cfg!(target_os = "linux") && path.as_deref().is_some_and(crate::install::has_uwsm),
+        path,
         home,
     };
     crate::install::install(&opts, &mut Terminal)

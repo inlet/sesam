@@ -3,7 +3,7 @@
 
 mod support;
 
-use sesam::install::{add_hook, hook_command, install, remove_hook, uninstall, InstallOpts};
+use sesam::install::{add_hook, has_uwsm, hook_command, install, remove_hook, uninstall, InstallOpts, UWSM_DROPIN};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -29,7 +29,28 @@ fn opts(sb: &Sandbox) -> InstallOpts {
         in_agent_session: false,
         real_op: Some(sb.realbin.join("op")),
         path: Some(format!("{}:{}", bin.display(), sb.realbin.display()).into()),
+        uwsm: false,
     }
+}
+
+/// As on Omarchy: the real op's directory before ~/.local/bin, and uwsm.
+fn omarchy_opts(sb: &Sandbox) -> InstallOpts {
+    let bin = sb.home.join(".local/bin");
+    InstallOpts {
+        path: Some(format!("{}:{}", sb.realbin.display(), bin.display()).into()),
+        uwsm: true,
+        ..opts(sb)
+    }
+}
+
+/// sesam's own `op`, where Omarchy's PATH does not reach ~/.local/bin first.
+fn own_op(sb: &Sandbox) -> PathBuf {
+    sb.home.join(".local/share/sesam/bin/op")
+}
+
+/// The uwsm drop-in that puts sesam's own directory first on PATH.
+fn dropin(sb: &Sandbox) -> PathBuf {
+    sb.home.join(".config/uwsm/env.d/50-sesam")
 }
 
 fn settings_file(sb: &Sandbox) -> PathBuf {
@@ -422,4 +443,196 @@ fn a_reinstall_does_not_promise_a_hook_or_backup_it_will_not_make() {
     assert!(!text.contains("sesam-backup"), "{text}");
     assert!(text.contains("\n  keep  the SessionStart hook in ~/.claude/settings.json (already there)\n"), "{text}");
     assert_eq!(fs::read_to_string(&backup).unwrap(), backup_before);
+}
+
+const LOG_IN_AGAIN: &str =
+    "Installed. Log in again so that agents reach sesam's op, then run `sesam unlock` when agents need secrets.";
+
+#[test]
+fn install_on_omarchy_puts_op_in_its_own_directory() {
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&omarchy_opts(&sb), &mut console);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(fs::read_link(own_op(&sb)).unwrap(), sb.home.join(".local/bin/sesam"));
+    assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "~/.local/bin/op was made");
+    assert_eq!(
+        fs::read_to_string(dropin(&sb)).unwrap(),
+        "# Put sesam's op ahead of the real one, written by `sesam install`.\n\
+         export PATH=\"$HOME/.local/share/sesam/bin:$PATH\"\n"
+    );
+    assert_eq!(settings(&sb)["hooks"]["SessionStart"][1], our_entry(&sb));
+
+    let text = console.text();
+    assert!(text.contains("\n  link  ~/.local/share/sesam/bin/op to sesam\n"), "{text}");
+    assert!(
+        text.contains("\n  add   ~/.config/uwsm/env.d/50-sesam, so that op finds sesam first from your next login\n"),
+        "{text}"
+    );
+    assert!(!text.contains("is not ahead of"), "{text}");
+    assert_eq!(console.lines.last().unwrap(), LOG_IN_AGAIN);
+}
+
+#[test]
+fn sesams_op_in_its_own_directory_answers_agents() {
+    let sb = Sandbox::new();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&omarchy_opts(&sb), &mut console), 0, "{}", console.text());
+    let project = sb.project_with_manifest("p");
+
+    let mut cmd = sb.command(own_op(&sb));
+    cmd.args(["read", support::TOKEN_REF])
+        .current_dir(&project)
+        .env("CLAUDECODE", "1")
+        .env("SESAM_REASON", "test");
+    let out = cmd.output().unwrap();
+
+    assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).starts_with("sesam: locked: "), "{}", stderr(&out));
+}
+
+#[test]
+fn a_reinstall_on_omarchy_keeps_what_is_there() {
+    let sb = Sandbox::new();
+    let mut first = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&omarchy_opts(&sb), &mut first), 0, "{}", first.text());
+
+    // After a new login the drop-in has put sesam's own directory first.
+    let own_dir = sb.home.join(".local/share/sesam/bin");
+    let bin = sb.home.join(".local/bin");
+    let mut again_opts = omarchy_opts(&sb);
+    again_opts.path = Some(format!("{}:{}:{}", own_dir.display(), sb.realbin.display(), bin.display()).into());
+    let mut again = ScriptedConsole::answering(&[true]);
+
+    assert_eq!(install(&again_opts, &mut again), 0, "{}", again.text());
+    assert!(again.text().contains("\n  keep  ~/.config/uwsm/env.d/50-sesam (already there)\n"), "{}", again.text());
+    assert_eq!(fs::read_to_string(dropin(&sb)).unwrap(), UWSM_DROPIN);
+    assert_eq!(fs::read_link(own_op(&sb)).unwrap(), sb.home.join(".local/bin/sesam"));
+    assert_eq!(settings(&sb)["hooks"]["SessionStart"].as_array().unwrap(), &[our_entry(&sb)]);
+}
+
+#[test]
+fn install_on_omarchy_refuses_a_dropin_that_is_not_ours() {
+    let sb = Sandbox::new();
+    fs::create_dir_all(dropin(&sb).parent().unwrap()).unwrap();
+    fs::write(dropin(&sb), "export FOO=1\n").unwrap();
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&omarchy_opts(&sb), &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert_eq!(
+        console.lines.last().unwrap(),
+        "sesam: ~/.config/uwsm/env.d/50-sesam already exists and is not sesam's. Nothing was changed."
+    );
+    assert!(console.questions.is_empty());
+    assert_eq!(fs::read_to_string(dropin(&sb)).unwrap(), "export FOO=1\n");
+    assert!(nothing_installed(&sb));
+    assert!(fs::symlink_metadata(own_op(&sb)).is_err());
+}
+
+#[test]
+fn install_on_omarchy_refuses_an_op_that_is_not_ours() {
+    let sb = Sandbox::new();
+    fs::create_dir_all(own_op(&sb).parent().unwrap()).unwrap();
+    fs::write(own_op(&sb), "#!/bin/sh\necho someone else's op\n").unwrap();
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&omarchy_opts(&sb), &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert_eq!(
+        console.lines.last().unwrap(),
+        "sesam: ~/.local/share/sesam/bin/op already exists and is not sesam's. Nothing was changed."
+    );
+    assert!(console.questions.is_empty());
+    assert_eq!(fs::read_to_string(own_op(&sb)).unwrap(), "#!/bin/sh\necho someone else's op\n");
+    assert!(!dropin(&sb).exists());
+    assert!(nothing_installed(&sb));
+}
+
+#[test]
+fn a_failed_check_on_omarchy_takes_link_and_dropin_out() {
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    // The "real op" is not called op, so the installed op cannot find it
+    // on the PATH the check uses.
+    let odd = sb.home.join("odd");
+    fs::create_dir_all(&odd).unwrap();
+    fs::copy(sb.realbin.join("op"), odd.join("op-real")).unwrap();
+    let mut broken = omarchy_opts(&sb);
+    broken.real_op = Some(odd.join("op-real"));
+    broken.path = Some(format!("{}:{}", odd.display(), sb.home.join(".local/bin").display()).into());
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&broken, &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert!(
+        console.lines.last().unwrap().starts_with("sesam: the installed op did not answer like the real op"),
+        "{}",
+        console.text()
+    );
+    assert!(fs::symlink_metadata(own_op(&sb)).is_err(), "the link was left behind");
+    assert!(!dropin(&sb).exists(), "the drop-in was left behind");
+    assert!(!skill_dir(&sb).exists(), "the skill was left behind");
+    let original: Value = serde_json::from_str(SETTINGS).unwrap();
+    assert_eq!(settings(&sb), original);
+}
+
+#[test]
+fn uninstall_on_omarchy_removes_link_dropin_and_directory() {
+    let sb = Sandbox::new();
+    let env_d = sb.home.join(".config/uwsm/env.d");
+    fs::create_dir_all(&env_d).unwrap();
+    fs::write(env_d.join("50-omarchy-language"), "export LANG=nl_NL.UTF-8\n").unwrap();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&omarchy_opts(&sb), &mut console), 0, "{}", console.text());
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+
+    let text = console.text();
+    assert!(text.contains("\n  remove  ~/.local/share/sesam/bin/op (the link to sesam)\n"), "{text}");
+    assert!(text.contains("\n  remove  ~/.config/uwsm/env.d/50-sesam\n"), "{text}");
+    assert!(fs::symlink_metadata(own_op(&sb)).is_err());
+    assert!(!dropin(&sb).exists());
+    assert!(!sb.home.join(".local/share/sesam").exists());
+    assert!(nothing_installed(&sb));
+    assert_eq!(fs::read_to_string(env_d.join("50-omarchy-language")).unwrap(), "export LANG=nl_NL.UTF-8\n");
+}
+
+#[test]
+fn without_uwsm_a_late_local_bin_only_gets_the_note() {
+    let sb = Sandbox::new();
+    let mut plain = omarchy_opts(&sb);
+    plain.uwsm = false;
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    assert_eq!(install(&plain, &mut console), 0, "{}", console.text());
+
+    assert_eq!(fs::read_link(sb.home.join(".local/bin/op")).unwrap(), PathBuf::from("sesam"));
+    assert!(fs::symlink_metadata(own_op(&sb)).is_err());
+    assert!(!dropin(&sb).exists());
+    assert!(console.text().contains("is not ahead of"), "{}", console.text());
+}
+
+#[test]
+fn uwsm_is_found_on_the_path() {
+    let sb = Sandbox::new();
+    let with = sb.home.join("with");
+    let without = sb.home.join("without");
+    fs::create_dir_all(&with).unwrap();
+    fs::create_dir_all(&without).unwrap();
+    fs::write(with.join("uwsm"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(with.join("uwsm"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let both = std::env::join_paths([&without, &with]).unwrap();
+    assert!(has_uwsm(&both));
+    assert!(!has_uwsm(without.as_os_str()));
+    fs::set_permissions(with.join("uwsm"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!has_uwsm(&both));
 }
