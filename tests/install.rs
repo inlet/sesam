@@ -50,7 +50,33 @@ fn our_entry(sb: &Sandbox) -> Value {
 }
 
 fn nothing_installed(sb: &Sandbox) -> bool {
-    !sb.home.join(".local/bin/sesam").exists() && fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err()
+    !sb.home.join(".local/bin/sesam").exists()
+        && fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err()
+        && !skill_dir(sb).exists()
+}
+
+/// Where agents other than Claude Code find sesam's skill.
+fn skill_dir(sb: &Sandbox) -> PathBuf {
+    sb.home.join(".agents/skills/sesam")
+}
+
+/// The `name` and `description` in a skill's front matter, which agents
+/// read to decide when to load it.
+fn front_matter(text: &str) -> (Option<String>, Option<String>) {
+    let mut lines = text.lines();
+    if lines.next() != Some("---") {
+        return (None, None);
+    }
+    let (mut name, mut description) = (None, None);
+    for line in lines.take_while(|line| *line != "---") {
+        if let Some(value) = line.strip_prefix("name: ") {
+            name = Some(value.trim().to_string());
+        }
+        if let Some(value) = line.strip_prefix("description: ") {
+            description = Some(value.trim().to_string());
+        }
+    }
+    (name, description)
 }
 
 #[test]
@@ -121,7 +147,7 @@ fn install_creates_binary_link_hook_and_backup() {
     assert!(text.starts_with("sesam will:\n  copy  "), "{text}");
     assert!(text.contains("\n  link  ~/.local/bin/op to sesam\n"), "{text}");
     assert!(text.contains("\n  add   a SessionStart hook to ~/.claude/settings.json (copy kept as settings.json.sesam-backup)\n"), "{text}");
-    assert!(text.contains(&format!("Outside Claude Code it hands over to {}.", sb.realbin.join("op").display())), "{text}");
+    assert!(text.contains(&format!("Outside an agent session it hands over to {}.", sb.realbin.join("op").display())), "{text}");
     assert_eq!(console.questions, ["Proceed? [y/n]"]);
 
     // Installing again is harmless and does not add a second hook.
@@ -292,6 +318,7 @@ fn a_hand_over_that_does_not_work_is_undone() {
     assert_eq!(code, 70, "{}", console.text());
     assert!(console.lines.last().unwrap().starts_with("sesam: "), "{}", console.text());
     assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
+    assert!(!skill_dir(&sb).exists(), "the skill was left behind");
     let original: Value = serde_json::from_str(SETTINGS).unwrap();
     assert_eq!(settings(&sb), original);
 }
@@ -355,4 +382,25 @@ fn a_reinstall_that_fails_the_check_takes_the_link_out() {
     // it stays, and the message does not claim otherwise.
     assert!(!last.contains("hook"), "{last}");
     assert_eq!(settings(&sb)["hooks"]["SessionStart"][1], our_entry(&sb));
+}
+
+#[test]
+fn install_gives_other_agents_a_skill_and_uninstall_takes_it_away() {
+    let sb = Sandbox::new();
+    let someone_elses = sb.home.join(".agents/skills/other/SKILL.md");
+    fs::create_dir_all(someone_elses.parent().unwrap()).unwrap();
+    fs::write(&someone_elses, "---\nname: other\n---\n").unwrap();
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+
+    let text = fs::read_to_string(skill_dir(&sb).join("SKILL.md")).expect("the skill");
+    let (name, description) = front_matter(&text);
+    assert_eq!(name.as_deref(), Some("sesam"));
+    assert!(description.is_some_and(|text| text.len() > 20), "{text}");
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert!(!skill_dir(&sb).exists());
+    assert!(someone_elses.exists());
 }
