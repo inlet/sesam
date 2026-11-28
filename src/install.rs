@@ -16,7 +16,7 @@ pub struct InstallOpts {
     pub home: PathBuf,
     /// The sesam executable to install.
     pub exe: PathBuf,
-    pub inside_claude_code: bool,
+    pub in_agent_session: bool,
     /// The real `op`, when one was found.
     pub real_op: Option<PathBuf>,
     /// The owner's `PATH`, to warn when `~/.local/bin` is not in front.
@@ -166,10 +166,10 @@ fn write_settings(places: &Places, settings: &Value) -> io::Result<()> {
     fs::rename(&temp, &places.settings)
 }
 
-fn refuse_who(console: &mut dyn Console, what: &str, inside_claude_code: bool) -> Option<i32> {
+fn refuse_who(console: &mut dyn Console, what: &str, in_agent_session: bool) -> Option<i32> {
     // An agent must not be able to put sesam in front of the owner's op,
     // or take it away.
-    if inside_claude_code {
+    if in_agent_session {
         console.say(&format!("sesam: {what} must be run by the owner, outside Claude Code."));
         return Some(64);
     }
@@ -181,7 +181,7 @@ fn refuse_who(console: &mut dyn Console, what: &str, inside_claude_code: bool) -
 }
 
 pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
-    if let Some(code) = refuse_who(console, "install", opts.inside_claude_code) {
+    if let Some(code) = refuse_who(console, "install", opts.in_agent_session) {
         return code;
     }
     let places = Places::below(&opts.home);
@@ -273,13 +273,15 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     }
 
     // The owner's own `op` must answer exactly as before. Ask the installed
-    // one and the real one for their version, outside Claude Code, with a
-    // PATH that holds only the two.
+    // one and the real one for their version, outside any agent session,
+    // with a PATH that holds only the two.
     let real_dir = real_op.parent().unwrap_or(Path::new("/"));
-    let through_sesam = Command::new(&places.op)
+    let mut check = Command::new(&places.op);
+    for mark in crate::MARKS {
+        check.env_remove(mark);
+    }
+    let through_sesam = check
         .arg("--version")
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_CHILD_SESSION")
         .env_remove("SESAM_REAL_OP")
         .env("PATH", format!("{}:{}", places.bin.display(), real_dir.display()))
         .stdin(Stdio::null())
@@ -328,8 +330,8 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     0
 }
 
-pub fn uninstall(home: &Path, inside_claude_code: bool, console: &mut dyn Console) -> i32 {
-    if let Some(code) = refuse_who(console, "uninstall", inside_claude_code) {
+pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console) -> i32 {
+    if let Some(code) = refuse_who(console, "uninstall", in_agent_session) {
         return code;
     }
     let places = Places::below(home);

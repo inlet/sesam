@@ -14,7 +14,7 @@ fn main() {
 
     if called_as_op {
         // The owner's own `op`: hand over before anything else can go wrong.
-        if !sesam::inside_claude_code() {
+        if !sesam::in_agent_session() {
             sesam::handover::hand_over(args);
         }
         // Inside Claude Code the real `op` is never run: sesam answers.

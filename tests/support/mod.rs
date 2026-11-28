@@ -15,6 +15,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 pub const SESAM_BIN: &str = env!("CARGO_BIN_EXE_sesam");
+
+/// Environment variables that carry an agent's session id.
+const AGENT_SESSION_ENV: [&str; 2] = ["CODEX_SESSION_ID", "PI_SESSION_ID"];
 const FAKE_OP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fake-op.sh");
 
 pub struct Sandbox {
@@ -73,10 +76,12 @@ impl Sandbox {
 
     fn base(&self, program: PathBuf) -> Command {
         let mut cmd = Command::new(program);
-        cmd.env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_CODE_CHILD_SESSION")
-            .env_remove("CLAUDE_ENV_FILE")
-            .env_remove("SESAM_AGENT")
+        // The marks every supported agent puts on what it starts: a test
+        // run inside one of them must not inherit its mark.
+        for name in sesam::MARKS.iter().chain(&AGENT_SESSION_ENV) {
+            cmd.env_remove(name);
+        }
+        cmd.env_remove("CLAUDE_ENV_FILE")
             .env_remove("SESAM_REASON")
             .env_remove("SESAM_SESSION")
             .env_remove("FAKE_OP_ECHO")
@@ -322,7 +327,7 @@ impl Sandbox {
     pub fn unlock_opts(&self, cwd: &std::path::Path, duration: Duration) -> sesam::unlock::UnlockOpts {
         sesam::unlock::UnlockOpts {
             duration,
-            inside_claude_code: false,
+            in_agent_session: false,
             cwd: cwd.to_path_buf(),
             exe: PathBuf::from(SESAM_BIN),
             real_op: Some(self.realbin.join("op")),

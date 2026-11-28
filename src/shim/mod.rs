@@ -45,10 +45,14 @@ impl Context {
         let text = |name: &str| env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         // Claude Code marks commands run by its Bash tool and hooks; an MCP
-        // server it starts itself does not carry the mark. A program an
-        // agent marked itself (SESAM_AGENT) is an agent's command too.
+        // server it starts itself does not carry that mark and has nobody to
+        // give a reason. Every other agent's call, and a program an agent
+        // marked itself (SESAM_AGENT), is an agent's command.
         let set = |name: &str| env::var_os(name).is_some_and(|v| !v.is_empty());
-        let from_shell = set("CLAUDE_CODE_CHILD_SESSION") || set("SESAM_AGENT");
+        let started_by_claude = crate::Agent::from_env() == Some(crate::Agent::ClaudeCode)
+            && !set("CLAUDE_CODE_CHILD_SESSION")
+            && !set("SESAM_AGENT");
+        let from_shell = !started_by_claude;
         Context {
             paths: Paths::from_env(),
             project: project::locate(&cwd),

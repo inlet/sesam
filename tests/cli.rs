@@ -9,10 +9,10 @@ use std::thread::sleep;
 use std::time::Duration;
 use support::{fixture, stderr, stdout, Sandbox, HOUR};
 
-fn sesam(sb: &Sandbox, dir: &Path, inside_claude_code: bool, args: &[&str]) -> Output {
+fn sesam(sb: &Sandbox, dir: &Path, in_agent_session: bool, args: &[&str]) -> Output {
     let mut cmd = sb.sesam();
     cmd.current_dir(dir).args(args).stdin(Stdio::null());
-    if inside_claude_code {
+    if in_agent_session {
         cmd.env("CLAUDECODE", "1").env("CLAUDE_CODE_CHILD_SESSION", "1");
     }
     cmd.output().expect("run sesam")
@@ -137,7 +137,7 @@ fn log_filters_refusals() {
 }
 
 #[test]
-fn unlock_refuses_inside_claude_code_and_without_a_terminal() {
+fn unlock_refuses_in_agent_session_and_without_a_terminal() {
     let sb = Sandbox::new();
     let project = sb.project_with_manifest("bleep");
 

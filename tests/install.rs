@@ -26,7 +26,7 @@ fn opts(sb: &Sandbox) -> InstallOpts {
     InstallOpts {
         home: sb.home.clone(),
         exe: PathBuf::from(SESAM_BIN),
-        inside_claude_code: false,
+        in_agent_session: false,
         real_op: Some(sb.realbin.join("op")),
         path: Some(format!("{}:{}", bin.display(), sb.realbin.display()).into()),
     }
@@ -150,9 +150,11 @@ fn installed_op_outside_claude_code_answers_like_the_real_op() {
 
     // The owner's own call: found through PATH, handed to the real op.
     let mut owner = Command::new(bin.join("op"));
+    for mark in sesam::MARKS {
+        owner.env_remove(mark);
+    }
     owner
         .args(["read", "op://a/b/c"])
-        .env_remove("CLAUDECODE")
         .env_remove("SESAM_REAL_OP")
         .env("PATH", &path)
         .env("FAKE_OP_ECHO", "1")
@@ -228,11 +230,11 @@ fn refuses_on_invalid_settings_json() {
 }
 
 #[test]
-fn refuses_inside_claude_code_and_without_a_terminal() {
+fn refuses_in_agent_session_and_without_a_terminal() {
     let sb = Sandbox::new();
 
     let mut inside = opts(&sb);
-    inside.inside_claude_code = true;
+    inside.in_agent_session = true;
     let mut console = ScriptedConsole::answering(&[]);
     assert_eq!(install(&inside, &mut console), 64);
     assert_eq!(console.lines, ["sesam: install must be run by the owner, outside Claude Code."]);

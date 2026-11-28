@@ -54,7 +54,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         Some("check") => check(),
         Some("log") => show_log(parser),
         Some("install") => install(),
-        Some("uninstall") => crate::install::uninstall(&home(), crate::inside_claude_code(), &mut Terminal),
+        Some("uninstall") => crate::install::uninstall(&home(), crate::in_agent_session(), &mut Terminal),
         // Not for people: Claude Code runs this when a session starts.
         Some("hook") => hook(parser),
         other => usage_error(other),
@@ -69,7 +69,7 @@ fn install() -> i32 {
     let home = home();
     let opts = crate::install::InstallOpts {
         exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sesam")),
-        inside_claude_code: crate::inside_claude_code(),
+        in_agent_session: crate::in_agent_session(),
         // An earlier install of sesam is not the real op.
         real_op: handover::real_op_other_than(&home.join(".local/bin/sesam")),
         path: std::env::var_os("PATH"),
@@ -166,7 +166,7 @@ fn unlock(mut parser: lexopt::Parser) -> i32 {
 
     let opts = UnlockOpts {
         duration,
-        inside_claude_code: crate::inside_claude_code(),
+        in_agent_session: crate::in_agent_session(),
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
         exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sesam")),
         real_op: handover::real_op(),

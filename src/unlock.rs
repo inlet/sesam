@@ -29,7 +29,7 @@ pub trait Console {
 pub struct UnlockOpts {
     /// How long the unlock lasts; at most `daemon::MAX_UNLOCK`.
     pub duration: Duration,
-    pub inside_claude_code: bool,
+    pub in_agent_session: bool,
     pub cwd: PathBuf,
     /// The sesam executable, to start the background process with.
     pub exe: PathBuf,
@@ -65,7 +65,7 @@ impl Console for Printable<'_> {
 pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     let console: &mut dyn Console = &mut Printable(console);
     // An agent must never be able to bring up the 1Password dialog.
-    if opts.inside_claude_code {
+    if opts.in_agent_session {
         console.say("sesam: unlock must be run by the owner, outside Claude Code.");
         return 64;
     }

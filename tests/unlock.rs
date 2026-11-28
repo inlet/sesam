@@ -51,13 +51,13 @@ fn is_unlocked_line(line: &str) -> bool {
 }
 
 #[test]
-fn refuses_inside_claude_code_and_without_terminal_before_touching_op() {
+fn refuses_in_agent_session_and_without_terminal_before_touching_op() {
     let sb = Sandbox::new();
     sb.stub_usual_items();
     let root = project(&sb, "bleep");
 
     let mut inside = sb.unlock_opts(&root, HOUR);
-    inside.inside_claude_code = true;
+    inside.in_agent_session = true;
     let mut console = ScriptedConsole::answering(&[]);
     assert_eq!(sesam::unlock::run(&sb.paths(), &inside, &mut console), 64);
     assert_eq!(console.lines, ["sesam: unlock must be run by the owner, outside Claude Code."]);
