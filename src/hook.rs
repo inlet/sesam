@@ -118,6 +118,10 @@ pub fn session_start(paths: &Paths, input: &str, env_file: Option<&Path>) -> Str
     }
 
     lines.extend(HOW_TO.iter().map(|line| line.to_string()));
+    // The name and the entries come from a directory and manifests that an
+    // agent can write, and Claude Code shows this text to the owner. Line
+    // by line, so a line break in an entry cannot start a line of its own.
+    let lines: Vec<String> = lines.iter().map(|line| crate::unlock::printable(line)).collect();
     lines.join("\n")
 }
 

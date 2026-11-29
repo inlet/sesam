@@ -4,6 +4,8 @@ mod support;
 
 use sesam::log::{self, Event, Proc};
 use sesam::timefmt;
+use sesam::vault::ProjectSecrets;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -11,7 +13,7 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
-use support::{fixture, stderr, stdout, NoConfirmation, Sandbox, HOUR};
+use support::{fixture, fixture_secrets, stderr, stdout, NoConfirmation, Sandbox, HOUR};
 
 fn sesam(sb: &Sandbox, dir: &Path, in_agent_session: bool, args: &[&str]) -> Output {
     let mut cmd = sb.sesam();
@@ -87,6 +89,37 @@ fn status_lists_projects_and_expiry() {
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].strip_prefix("Unlocked until ").is_some_and(is_clock), "{text}");
     assert_eq!(lines[1..], ["  bleep  4 entries"]);
+}
+
+/// A project's name is its directory's name, which an agent can choose. An
+/// escape sequence or a right-to-left override in it must not rewrite or
+/// turn around the list the owner checks, and the columns stay aligned.
+#[test]
+fn status_shows_names_with_control_and_format_characters_replaced() {
+    let sb = Sandbox::new();
+    let odd = ProjectSecrets { name: "ok\u{1b}[2K\u{202E}x".to_string(), ..fixture_secrets() };
+    sb.load(HOUR, BTreeMap::from([("a".to_string(), odd), ("b".to_string(), fixture_secrets())]));
+
+    let out = sesam(&sb, &sb.home, false, &["status"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[1..], ["  ok\u{FFFD}[2K\u{FFFD}x  4 entries", "  bleep     4 entries"], "{text:?}");
+    assert!(!text.contains(['\u{1b}', '\u{202E}']), "{text:?}");
+}
+
+/// `sesam check` names the project it runs in, by its directory's name.
+#[test]
+fn check_shows_the_name_with_control_and_format_characters_replaced() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("ok\u{1b}[2K\u{202E}x");
+    sb.load(HOUR, fixture(&sb.project_id(&project)));
+
+    let out = sesam(&sb, &project, true, &["check"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let line = stdout(&out);
+    assert!(line.ends_with(" (4 entries for ok\u{FFFD}[2K\u{FFFD}x)\n"), "{line:?}");
+    assert!(!line.contains(['\u{1b}', '\u{202E}']), "{line:?}");
 }
 
 const STATUS_NOT_CONFIRMED: &str = "sesam: the background process did not confirm whether sesam is locked. \
