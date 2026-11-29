@@ -490,6 +490,53 @@ fn format_characters_cannot_disguise_what_is_approved() {
     assert_eq!(console.questions, ["  Approve? [y/n]"]);
 }
 
+/// A terminal gives a CJK character or an emoji two columns, an emoji
+/// built with a zero-width joiner two for the whole of it, and a combining
+/// accent none. What follows the names starts in one column all the same,
+/// also after a lone joiner, which shows as the replacement character.
+#[test]
+fn the_list_lines_up_wide_zero_width_and_emoji_names() {
+    let sb = Sandbox::new();
+    let here = sb.git_project("bleep");
+    write_manifest(&here, &[TOKEN_REF]);
+    let others = ["日本", "cafe\u{301}", "🚀-app", "\u{1F469}\u{200D}\u{1F4BB}", "a\u{200D}b"];
+    for name in others {
+        let root = sb.git_project(name);
+        write_manifest(&root, &[TOKEN_REF]);
+        // An agent asked from it, so this one unlock lists it too.
+        log::append(
+            &sb.paths(),
+            &Event {
+                time: 10,
+                event: "request".to_string(),
+                cwd: Some(root.display().to_string()),
+                reference: Some(TOKEN_REF.to_string()),
+                outcome: Some("locked".to_string()),
+                ..Event::default()
+            },
+        );
+    }
+
+    let (code, console) = unlock(&sb, &here, &[false; 6]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    let names: Vec<&String> = console.lines.iter().filter(|line| !line.starts_with(' ')).collect();
+    assert_eq!(
+        names,
+        [
+            "a\u{FFFD}b     1 secret, 1 new:",
+            "bleep   1 secret, 1 new:",
+            "cafe\u{301}    1 secret, 1 new:",
+            "日本    1 secret, 1 new:",
+            "\u{1F469}\u{200D}\u{1F4BB}      1 secret, 1 new:",
+            "🚀-app  1 secret, 1 new:",
+            "Nothing to unlock.",
+        ],
+        "{}",
+        console.text()
+    );
+}
+
 #[test]
 fn a_manifest_in_the_old_place_is_used_and_the_owner_is_told_to_move_it() {
     let sb = Sandbox::new();

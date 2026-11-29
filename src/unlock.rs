@@ -111,6 +111,24 @@ fn is_pictograph(c: char) -> bool {
     matches!(c, '\u{2190}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
+/// How many columns a terminal gives the text: two for a CJK character or
+/// an emoji, also for an emoji built out of several with zero-width
+/// joiners, none for a combining accent, one for most else. Ghostty counts
+/// exactly so. macOS Terminal gives a joiner a column of its own, so a
+/// joined emoji takes more there; no count fits both. U+FFFD,
+/// which `printable` puts in place of what it takes out, takes one, except
+/// in a terminal set to draw ambiguous characters wide for East Asian text.
+pub(crate) fn columns(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
+/// The text followed by spaces up to `width` columns, so that what comes
+/// after it starts in the same column on every line. Formatting with
+/// `{:<width$}` would count characters, not columns.
+pub(crate) fn pad(text: &str, width: usize) -> String {
+    format!("{text}{}", " ".repeat(width.saturating_sub(columns(text))))
+}
+
 impl Console for Printable<'_> {
     fn is_terminal(&self) -> bool {
         self.0.is_terminal()
@@ -188,13 +206,15 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     let mut order: Vec<(String, String)> =
         store.projects.iter().map(|(id, stored)| (stored.name.clone(), id.clone())).collect();
     order.sort();
-    let width = order.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0) + 2;
+    // Measured as shown: what `printable` puts in place of a format
+    // character, such as a lone joiner, takes a column where it took none.
+    let width = order.iter().map(|(name, _)| columns(&printable(name))).max().unwrap_or(0) + 2;
 
     let mut wanted: Vec<Wanted> = Vec::new();
     let mut newly_approved: Vec<(String, String)> = Vec::new();
     for (name, id) in &order {
         let Some(stored) = store.projects.get(id).cloned() else { continue };
-        let label = format!("{name:<width$}");
+        let label = pad(&printable(name), width);
         if !stored.root.is_dir() {
             console.say(&format!("{label}missing, skipped"));
             continue;
@@ -406,20 +426,59 @@ mod tests {
         }
     }
 
+    /// Emoji built out of several by a zero-width joiner.
+    const JOINED_EMOJI: [&str; 7] = [
+        "\u{1F469}\u{200D}\u{1F4BB}",                  // woman technologist
+        "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",         // with a skin tone
+        "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",          // rainbow flag
+        "\u{2764}\u{FE0F}\u{200D}\u{1F525}",           // heart on fire
+        "\u{1F642}\u{200D}\u{2194}\u{FE0F}",           // head shaking horizontally
+        "\u{1F408}\u{200D}\u{2B1B}",                   // black cat
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", // family
+    ];
+
     /// A zero-width joiner builds one emoji out of several.
     #[test]
     fn emoji_show_unchanged() {
-        for emoji in [
-            "\u{1F469}\u{200D}\u{1F4BB}",                  // woman technologist
-            "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",         // with a skin tone
-            "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",          // rainbow flag
-            "\u{2764}\u{FE0F}\u{200D}\u{1F525}",           // heart on fire
-            "\u{1F642}\u{200D}\u{2194}\u{FE0F}",           // head shaking horizontally
-            "\u{1F408}\u{200D}\u{2B1B}",                   // black cat
-            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", // family
-        ] {
+        for emoji in JOINED_EMOJI {
             assert_eq!(printable(emoji), emoji);
         }
+    }
+
+    /// As Ghostty counts them: CJK and emoji take two columns, an emoji
+    /// built with zero-width joiners two for the whole of it, a combining
+    /// accent none, and the replacement character one.
+    #[test]
+    fn columns_count_what_a_terminal_shows() {
+        for (text, columns_shown) in
+            [("bleep", 5), ("日本", 4), ("한국", 4), ("🚀-app", 6), ("🔑", 2), ("cafe\u{301}", 4), ("\u{FFFD}", 1)]
+        {
+            assert_eq!(columns(text), columns_shown, "{text:?}");
+        }
+        for emoji in JOINED_EMOJI {
+            assert_eq!(columns(emoji), 2, "{emoji:?}");
+        }
+    }
+
+    /// What `printable` puts in place of a format character, such as a lone
+    /// joiner or a right-to-left override, takes a column where the format
+    /// character took none.
+    #[test]
+    fn columns_of_a_printable_name_count_the_replacement_character() {
+        for text in ["a\u{200D}b", "a\u{202E}b", "a\u{200B}b"] {
+            assert_eq!(columns(text), 2, "{text:?}");
+            assert_eq!(columns(&printable(text)), 3, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn pad_fills_up_to_the_width_in_columns() {
+        assert_eq!(pad("bleep", 7), "bleep  ");
+        assert_eq!(pad("日本", 7), "日本   ");
+        assert_eq!(pad("cafe\u{301}", 7), "cafe\u{301}   ");
+        assert_eq!(pad("\u{1F469}\u{200D}\u{1F4BB}", 7), "\u{1F469}\u{200D}\u{1F4BB}     ");
+        // Never cut short.
+        assert_eq!(pad("bleep", 3), "bleep");
     }
 
     /// Anywhere else it shows nothing, and could hide in an entry.
