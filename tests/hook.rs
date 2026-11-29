@@ -102,6 +102,32 @@ fn locked_expired_and_not_approved_first_lines() {
     assert_eq!(lines(&sb, &project)[0], "sesam: the unlock for bleep EXPIRED.");
 }
 
+/// The project's name is its directory's name and the entries come from
+/// manifests, all of which an agent can choose. Claude Code shows the
+/// hook's text to the owner, so an escape sequence, a right-to-left
+/// override or a line break in them shows as U+FFFD.
+#[test]
+fn names_and_entries_show_no_control_or_format_characters() {
+    let sb = Sandbox::new();
+    let project = sb.git_project("ok\u{1b}[2K\u{202E}x");
+    let asked = [TOKEN_REF, "op://Private/Evil\u{202E}item/x", "op://Private/A\u{1b}[2K\nb/c"];
+    fs::create_dir_all(project.join(".agents")).unwrap();
+    fs::write(project.join(".agents/vault.json"), serde_json::json!({ "secrets": asked }).to_string()).unwrap();
+    approve(&sb, &project, &[TOKEN_REF, "op://Private/Ok\u{202E}/f"]);
+
+    let text = lines(&sb, &project);
+    assert_eq!(
+        text[..3],
+        [
+            "sesam: secrets for ok\u{FFFD}[2K\u{FFFD}x are LOCKED.",
+            "Approved: op://Private/Cloudflare API/token, op://Private/Ok\u{FFFD}/f",
+            "Asked in .agents/vault.json but not approved yet: \
+             op://Private/Evil\u{FFFD}item/x, op://Private/A\u{FFFD}[2K\u{FFFD}b/c",
+        ]
+    );
+    assert_eq!(text[3..], HOW_TO);
+}
+
 #[test]
 fn project_without_manifest_gets_one_line() {
     let sb = Sandbox::new();
