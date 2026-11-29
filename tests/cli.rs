@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
-use support::{fixture, fixture_secrets, stderr, stdout, NoConfirmation, Sandbox, HOUR};
+use support::{fixture, fixture_secrets, stderr, stdout, version_words, NoConfirmation, Sandbox, HOUR};
 
 fn sesam(sb: &Sandbox, dir: &Path, in_agent_session: bool, args: &[&str]) -> Output {
     let mut cmd = sb.sesam();
@@ -623,7 +623,7 @@ fn usage_and_version() {
     let sb = Sandbox::new();
 
     let version = sesam(&sb, &sb.home, false, &["--version"]);
-    assert_eq!(stdout(&version), format!("sesam {}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(stdout(&version), format!("sesam {}\n", version_words()));
 
     let help = sesam(&sb, &sb.home, false, &["--help"]);
     assert_eq!(help.status.code(), Some(0));

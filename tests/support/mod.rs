@@ -558,3 +558,18 @@ pub fn fixture_secrets() -> ProjectSecrets {
 pub fn fixture(project_id: &str) -> BTreeMap<String, ProjectSecrets> {
     BTreeMap::from([(project_id.to_string(), fixture_secrets())])
 }
+
+/// What `--version` names after "sesam ": the version and, for a build
+/// from a git checkout, the commit it was built from, as in `0.2.0 (560649b)`.
+pub fn version_words() -> String {
+    let commit = env!("SESAM_COMMIT");
+    if commit.is_empty() {
+        return env!("CARGO_PKG_VERSION").to_owned();
+    }
+    let hash = commit.strip_suffix("-dirty").unwrap_or(commit);
+    assert!(
+        hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "not a short commit hash: {commit:?}"
+    );
+    format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
+}

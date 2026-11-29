@@ -106,3 +106,14 @@ pub const MARKS: [&str; 8] = [
 pub fn in_agent_session() -> bool {
     Agent::from_env().is_some()
 }
+
+/// What `--version` names after "sesam ": the version and the commit the
+/// program was built from, as in `0.2.0 (560649b)`, or `0.2.0 (560649b-dirty)`
+/// for a build with uncommitted changes. A build from outside a git
+/// checkout names the version alone. build.rs finds the commit.
+pub fn version() -> String {
+    match env!("SESAM_COMMIT") {
+        "" => env!("CARGO_PKG_VERSION").to_owned(),
+        commit => format!("{} ({commit})", env!("CARGO_PKG_VERSION")),
+    }
+}

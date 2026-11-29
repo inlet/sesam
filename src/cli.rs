@@ -40,7 +40,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     let command = match parser.next() {
         Ok(Some(Value(command))) => command,
         Ok(Some(Long("version") | Short('V'))) => {
-            println!("sesam {}", env!("CARGO_PKG_VERSION"));
+            println!("sesam {}", crate::version());
             return 0;
         }
         Ok(Some(Long("help") | Short('h'))) => {
