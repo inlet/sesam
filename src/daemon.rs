@@ -347,6 +347,7 @@ pub fn detach_and_run(paths: &Paths) -> ! {
     match unsafe { libc::fork() } {
         -1 => exit(1),
         0 => {
+            close_inherited_descriptors();
             // SAFETY: plain system call; the child leads its own session.
             unsafe { libc::setsid() };
             // Do not keep the directory it was started from in use.
@@ -354,6 +355,33 @@ pub fn detach_and_run(paths: &Paths) -> ! {
             run(paths)
         }
         _ => exit(0),
+    }
+}
+
+/// Where the system lists the descriptors this process has open.
+const OPEN_DESCRIPTORS: &str = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+
+/// Close every descriptor above stderr. Whatever the program that ran
+/// `sesam unlock` left open without close-on-exec (a pipe, a file, a socket)
+/// came along through `sesam unlock` and `sesam daemon`, and whoever holds
+/// its other end would wait on this process for as long as the unlock lasts.
+/// Stdin, stdout and stderr stay: `spawn_detached` points them at /dev/null.
+///
+/// The list is read rather than every number up to the limit tried, which
+/// can be a million or unlimited. Without the list nothing is closed.
+fn close_inherited_descriptors() {
+    let Ok(entries) = std::fs::read_dir(OPEN_DESCRIPTORS) else { return };
+    // Read the whole list, which closes it, before closing anything: closing
+    // the listing's own descriptor while reading would end the list early.
+    let open: Vec<libc::c_int> =
+        entries.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect();
+    for fd in open.into_iter().filter(|&fd| fd > 2) {
+        // SAFETY: the forked child has one thread, as the parent had when it
+        // forked, so nothing opens or uses a descriptor while these close.
+        // Neither sesam nor the Rust and C runtimes opened one before the
+        // fork, and the listing's own is closed already (closing that number
+        // again does nothing), so none is taken from code that still uses it.
+        unsafe { libc::close(fd) };
     }
 }
 
