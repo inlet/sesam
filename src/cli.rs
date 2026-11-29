@@ -202,7 +202,10 @@ fn forget(mut parser: lexopt::Parser) -> i32 {
 }
 
 fn lock() -> i32 {
-    let _ = client::request(&Paths::from_env(), &Request::Lock);
+    if !client::lock(&Paths::from_env()) {
+        eprintln!("sesam: the background process did not confirm the lock. It may still hold values; run `sesam lock` again.");
+        return 70;
+    }
     println!("Locked.");
     0
 }

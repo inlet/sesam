@@ -3,6 +3,9 @@
 mod support;
 
 use sesam::log::{self, Event};
+use sesam::protocol::{Code, Response};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::thread::sleep;
@@ -93,6 +96,76 @@ fn lock_is_harmless_when_nothing_is_unlocked() {
     assert_eq!(stdout(&locked), "Locked.\n");
     sleep(Duration::from_millis(300));
     assert_eq!(sesam(&sb, &project, true, &["check"]).status.code(), Some(69));
+
+    // A socket that nobody listens on any more, as a crash leaves it.
+    drop(UnixListener::bind(sb.paths().socket()).unwrap());
+    let stale = sesam(&sb, &project, false, &["lock"]);
+    assert_eq!(stale.status.code(), Some(0), "stderr: {}", stderr(&stale));
+    assert_eq!(stdout(&stale), "Locked.\n");
+}
+
+/// What a stand-in background process does with each request it takes.
+#[derive(Clone, Copy, Debug)]
+enum NoConfirmation {
+    /// Hangs up without a word.
+    HangUp,
+    /// Keeps the connection open and says nothing until the client stops waiting.
+    Silence,
+    /// Answers with a refusal.
+    Refusal,
+}
+
+/// Put a stand-in background process on the sandbox's socket that never
+/// confirms a request.
+fn background_process_without_confirmation(sb: &Sandbox, how: NoConfirmation) {
+    let socket = sb.paths().socket();
+    std::fs::create_dir_all(&sb.paths().state_dir).unwrap();
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            match how {
+                NoConfirmation::HangUp => {}
+                NoConfirmation::Silence => held.push(stream),
+                NoConfirmation::Refusal => {
+                    let refusal = Response::Refused {
+                        code: Code::Internal,
+                        reference: None,
+                    };
+                    let mut reply = serde_json::to_vec(&refusal).unwrap();
+                    reply.push(b'\n');
+                    let _ = stream.write_all(&reply);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_lock_that_is_not_confirmed_is_reported() {
+    let sb = Sandbox::new();
+
+    for how in [
+        NoConfirmation::HangUp,
+        NoConfirmation::Silence,
+        NoConfirmation::Refusal,
+    ] {
+        background_process_without_confirmation(&sb, how);
+        let out = sesam(&sb, &sb.home, false, &["lock"]);
+        assert_eq!(out.status.code(), Some(70), "{how:?}");
+        assert_eq!(stdout(&out), "", "{how:?}");
+        assert_eq!(
+            stderr(&out),
+            "sesam: the background process did not confirm the lock. It may still hold values; run `sesam lock` again.\n",
+            "{how:?}"
+        );
+    }
+
+    // Leave nothing for the sandbox to lock when it is dropped.
+    std::fs::remove_file(sb.paths().socket()).unwrap();
 }
 
 #[test]
