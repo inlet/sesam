@@ -447,6 +447,76 @@ fn a_reinstall_does_not_promise_a_hook_or_backup_it_will_not_make() {
     assert_eq!(fs::read_to_string(&backup).unwrap(), backup_before);
 }
 
+/// Where ~/.claude/settings.json points when it is kept in a dotfiles
+/// repository, relative as GNU Stow makes it.
+const DOTFILES_LINK: &str = "../dotfiles/claude/settings.json";
+
+/// Link ~/.claude/settings.json into a dotfiles repository, and return the
+/// file it points at, which is not made.
+fn settings_in_dotfiles(sb: &Sandbox) -> PathBuf {
+    let kept = sb.home.join("dotfiles/claude/settings.json");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::create_dir_all(sb.home.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(DOTFILES_LINK, settings_file(sb)).unwrap();
+    kept
+}
+
+#[test]
+fn install_and_uninstall_keep_a_linked_settings_file_linked() {
+    let sb = Sandbox::new();
+    let kept = settings_in_dotfiles(&sb);
+    fs::write(&kept, SETTINGS).unwrap();
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+
+    // The hook goes into the file in the repository, through the link.
+    assert_eq!(fs::read_link(settings_file(&sb)).unwrap(), PathBuf::from(DOTFILES_LINK));
+    let hooked: Value = serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(hooked["hooks"]["SessionStart"][1], our_entry(&sb));
+    assert_eq!(fs::read_to_string(sb.home.join(".claude/settings.json.sesam-backup")).unwrap(), SETTINGS);
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+
+    assert_eq!(fs::read_link(settings_file(&sb)).unwrap(), PathBuf::from(DOTFILES_LINK));
+    let unhooked: Value = serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(unhooked, serde_json::from_str::<Value>(SETTINGS).unwrap());
+}
+
+#[test]
+fn install_makes_the_file_a_settings_link_points_at() {
+    let sb = Sandbox::new();
+    let kept = settings_in_dotfiles(&sb);
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+
+    assert_eq!(fs::read_link(settings_file(&sb)).unwrap(), PathBuf::from(DOTFILES_LINK));
+    let hooked: Value = serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(hooked["hooks"]["SessionStart"][0], our_entry(&sb));
+}
+
+#[test]
+fn a_failed_check_leaves_a_settings_link_as_it_was() {
+    let sb = Sandbox::new();
+    let kept = settings_in_dotfiles(&sb);
+    // The "real op" is not called op, so the installed op cannot find it
+    // on the PATH the check uses.
+    let odd = sb.home.join("odd");
+    fs::create_dir_all(&odd).unwrap();
+    fs::copy(sb.realbin.join("op"), odd.join("op-real")).unwrap();
+    let mut broken = opts(&sb);
+    broken.real_op = Some(odd.join("op-real"));
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    assert_eq!(install(&broken, &mut console), 70, "{}", console.text());
+
+    // The file the link points at was not there, so it is not there now.
+    assert_eq!(fs::read_link(settings_file(&sb)).unwrap(), PathBuf::from(DOTFILES_LINK));
+    assert!(fs::symlink_metadata(&kept).is_err(), "the hooked file was left behind");
+}
+
 const LOG_IN_AGAIN: &str =
     "Installed. Log in again so that agents reach sesam's op, then run `sesam unlock` when agents need secrets.";
 

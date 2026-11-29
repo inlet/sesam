@@ -357,18 +357,43 @@ fn read_settings(places: &Places) -> Result<(Option<String>, Value), String> {
     }
 }
 
-/// Replace the settings file in one step, keeping the mode it had.
+/// The file the settings are in: where `~/.claude/settings.json` leads when
+/// it is a link, as it is when the owner keeps it in a dotfiles repository.
+/// Unlike `canonicalize`, this also follows a link to a file not made yet.
+fn settings_file(places: &Places) -> io::Result<PathBuf> {
+    let mut path = places.settings.clone();
+    // As many links as the system itself follows.
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                // A relative link is relative to the directory it is in.
+                let target = fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(dir) => dir.join(target),
+                    None => target,
+                };
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::other("too many links"))
+}
+
+/// Replace the settings file in one step, keeping the mode it had. A link
+/// stays a link: the file it leads to is the one replaced.
 fn write_settings(places: &Places, settings: &Value) -> io::Result<()> {
-    let dir = places.settings.parent().ok_or_else(|| io::Error::other("no settings directory"))?;
+    let file = settings_file(places)?;
+    let dir = file.parent().ok_or_else(|| io::Error::other("no settings directory"))?;
     fs::create_dir_all(dir)?;
     let mut text = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     text.push('\n');
+    // Next to the file itself, so that the rename stays on its file system.
     let temp = dir.join(".settings.json.sesam-tmp");
     fs::write(&temp, text)?;
-    if let Ok(meta) = fs::metadata(&places.settings) {
+    if let Ok(meta) = fs::metadata(&file) {
         fs::set_permissions(&temp, meta.permissions())?;
     }
-    fs::rename(&temp, &places.settings)
+    fs::rename(&temp, &file)
 }
 
 pub(crate) fn refuse_who(console: &mut dyn Console, what: &str, in_agent_session: bool) -> Option<i32> {
@@ -557,7 +582,8 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         if !already_hooked {
             let _ = match &original_text {
                 Some(text) => fs::write(&places.settings, text),
-                None => fs::remove_file(&places.settings),
+                // The file this run made, not a link that leads to it.
+                None => settings_file(&places).and_then(fs::remove_file),
             };
             removed.push("the hook");
         }
