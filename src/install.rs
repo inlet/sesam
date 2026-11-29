@@ -695,8 +695,10 @@ pub fn uninstall(home: &Path, paths: &Paths, in_agent_session: bool, console: &m
         return 0;
     }
 
-    // The lock first, before anything goes.
-    let locked = crate::client::lock(paths);
+    // The lock first, before anything goes. Where no socket is, no background
+    // process can be reached and `sesam lock` could do no more, also when the
+    // connect failed for another reason, such as a path too long for a socket.
+    let locked = crate::client::lock(paths) || matches!(paths.socket().try_exists(), Ok(false));
     // Then the links: from that moment `op` is the real one again.
     let mut failed = false;
     if our_link {
