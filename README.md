@@ -110,7 +110,9 @@ Unlocked until 11:00
   using secrets in the last hour.
 - `sesam status` shows whether sesam is unlocked, until when, and for which
   projects.
-- `sesam lock` wipes everything at once. A reboot does the same.
+- `sesam lock` wipes everything at once. A reboot does the same. If the
+  background process does not confirm the lock, `sesam lock` says so and
+  exits with 70.
 - `sesam forget` takes back what you approved for the project you are in,
   or for another one with `--project <name>`. It shows the entries and asks
   first. Their values leave memory at once while other projects stay

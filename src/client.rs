@@ -5,7 +5,7 @@ use crate::log;
 use crate::paths::Paths;
 use crate::protocol::{Code, Request, Response};
 use serde::Deserialize;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -26,6 +26,26 @@ pub fn request(paths: &Paths, request: &Request) -> Result<Response, Code> {
     };
     // A background process that stops answering halfway counts as locked.
     exchange(stream, request).ok_or(Code::Locked)
+}
+
+/// Ask the background process to wipe everything and stop. True when no
+/// values are held any more: it answered, or none is running (no socket,
+/// or nobody listening on it). False when one may still hold them: it did
+/// not answer in time, answered something else, or could not be reached.
+///
+/// One case passes for "nobody listening" while values are still held: on
+/// macOS a connect is also refused when the queue of waiting connections
+/// is full, which happens only when something stopped the whole process
+/// (`kill -STOP`). A process that merely hangs on a request still takes
+/// connections, and gets false here.
+pub fn lock(paths: &Paths) -> bool {
+    match UnixStream::connect(paths.socket()) {
+        Ok(stream) => exchange(stream, &Request::Lock) == Some(Response::Ok),
+        Err(error) => matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused
+        ),
+    }
 }
 
 fn exchange(mut stream: UnixStream, request: &Request) -> Option<Response> {
