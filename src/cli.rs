@@ -320,7 +320,12 @@ fn show_log(mut parser: lexopt::Parser) -> i32 {
             None => event.event.clone(),
         });
         parts.extend(event.kind.clone());
-        parts.extend(event.reference.clone());
+        // One call is one line, also with many references.
+        match event.all_references()[..] {
+            [] => {}
+            [one] => parts.push(one.to_string()),
+            [first, ref more @ ..] => parts.push(format!("{first} (and {} more)", more.len())),
+        }
         if let Some(reason) = &event.reason {
             parts.push(format!("\"{reason}\""));
         }

@@ -353,6 +353,57 @@ fn log_shows_no_control_characters() {
 }
 
 #[test]
+fn log_shows_a_call_with_several_references_on_one_line() {
+    let sb = Sandbox::new();
+    let call = |time: u64, kind: &str, refs: &[&str], outcome: &str, reason: &str| {
+        let refs: Vec<String> = refs.iter().map(|reference| format!("op://Private/{reference}/token")).collect();
+        let (reference, references) = match refs.as_slice() {
+            [one] => (Some(one.clone()), Vec::new()),
+            several => (None, several.to_vec()),
+        };
+        Event {
+            time,
+            event: "request".to_string(),
+            project: Some("bleep".to_string()),
+            kind: Some(kind.to_string()),
+            reference,
+            references,
+            reason: Some(reason.to_string()),
+            outcome: Some(outcome.to_string()),
+            ..Event::default()
+        }
+    };
+    let now = log::now();
+    let paths = sb.paths();
+    // A line from before calls were logged as one request.
+    log::append(&paths, &call(now - 100, "read", &["A"], "served", "run the tests"));
+    log::append(&paths, &call(now - 60, "run", &["A", "B", "C"], "served", "start the dashboard"));
+    log::append(&paths, &call(now - 30, "run", &["A", "B"], "locked", "try it"));
+
+    let lines = |args: &[&str]| -> Vec<String> {
+        let out = sesam(&sb, &sb.home, false, args);
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+        stdout(&out).lines().map(str::to_string).collect()
+    };
+
+    let all = lines(&["log"]);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all[0].ends_with("  request/served  read  op://Private/A/token  \"run the tests\""), "{}", all[0]);
+    assert!(
+        all[1].ends_with("  request/served  run  op://Private/A/token (and 2 more)  \"start the dashboard\""),
+        "{}",
+        all[1]
+    );
+    let refused = lines(&["log", "--refused"]);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].ends_with("  request/locked  run  op://Private/A/token (and 1 more)  \"try it\""),
+        "{}",
+        refused[0]
+    );
+}
+
+#[test]
 fn unlock_refuses_in_agent_session_and_without_a_terminal() {
     let sb = Sandbox::new();
     let project = sb.project_with_manifest("bleep");
