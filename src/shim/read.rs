@@ -1,10 +1,9 @@
 //! `op read [-n] [-o <file>] <reference>`
 
-use super::{refuse, resolve, unsupported, write_private_file, Context};
+use super::{answer, refuse, resolve, unsupported, write_private_file, Context};
 use crate::protocol::Code;
 use crate::reference::Reference;
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::PathBuf;
 
 pub fn read(ctx: &Context, args: &[OsString]) -> i32 {
@@ -44,17 +43,17 @@ pub fn read(ctx: &Context, args: &[OsString]) -> i32 {
         Err((code, failed)) => return refuse(code, failed.as_deref().or(Some(&reference)), None),
     };
 
-    let written = match &out_file {
-        Some(file) => write_private_file(file, value.bytes()),
-        None => {
-            let mut stdout = std::io::stdout().lock();
-            stdout
-                .write_all(value.bytes())
-                .and_then(|()| if no_newline { Ok(()) } else { stdout.write_all(b"\n") })
-                .and_then(|()| stdout.flush())
-        }
+    let Some(file) = &out_file else {
+        return answer("the value", |out| {
+            out.write_all(value.bytes())?;
+            if no_newline {
+                Ok(())
+            } else {
+                out.write_all(b"\n")
+            }
+        });
     };
-    match written {
+    match write_private_file(file, value.bytes()) {
         Ok(()) => 0,
         Err(error) => refuse(Code::Internal, None, Some(&format!("the value could not be written: {error}"))),
     }

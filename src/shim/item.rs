@@ -4,7 +4,7 @@
 //! release scripts use this to build a reference to a file attached to an
 //! item.
 
-use super::{refuse, unsupported, Context};
+use super::{answer, refuse, unsupported, Context};
 use crate::client;
 use crate::protocol::{Code, Request, Response};
 use std::ffi::OsString;
@@ -63,8 +63,7 @@ pub fn item(ctx: &Context, args: &[OsString]) -> i32 {
                 "title": title,
                 "vault": { "id": vault_id, "name": vault_name },
             });
-            println!("{json}");
-            0
+            answer("the item", |out| writeln!(out, "{json}"))
         }
         Ok(Response::Refused { code, .. }) | Err(code) => {
             ctx.record("item", std::slice::from_ref(&reference), code.as_str());

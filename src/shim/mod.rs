@@ -10,6 +10,7 @@ pub mod run;
 use crate::client;
 use crate::log::{self, Event};
 use crate::manifest::{self, MANIFEST_PATH};
+use crate::output;
 use crate::paths::Paths;
 use crate::project::{self, Project};
 use crate::protocol::{Code, Request, Response};
@@ -17,6 +18,7 @@ use crate::unlock::printable;
 use crate::vault::Secret;
 use std::env;
 use std::ffi::OsString;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// Logged as the reason when Claude Code itself started the program (an MCP
@@ -223,7 +225,7 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
             .to_string(),
         Code::Internal => detail.unwrap_or("something went wrong").to_string(),
     };
-    eprintln!("sesam: {}: {}", code.as_str(), printable(&text));
+    output::stderr_line(&format!("sesam: {}: {}", code.as_str(), printable(&text)));
     code.exit_code()
 }
 
@@ -239,6 +241,16 @@ fn write_private_file(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
     handle.write_all(bytes)
 }
 
+/// Write an answer to stdout and return 0, also when nobody reads any more:
+/// the call was answered. An answer that cannot be written for another
+/// reason is refused as internal, naming `what` could not be written.
+fn answer(what: &str, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> i32 {
+    match output::stdout(write) {
+        Ok(()) => 0,
+        Err(error) => refuse(Code::Internal, None, Some(&format!("{what} could not be written: {error}"))),
+    }
+}
+
 /// Refuse a command, or a form of a command, that sesam does not answer.
 pub fn unsupported(words: &str) -> i32 {
     refuse(Code::Unsupported, None, Some(words))
@@ -249,8 +261,8 @@ pub fn main(args: Vec<OsString>) -> i32 {
     let args = without_global_flags(args);
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--version") | Some("-v") => {
-            println!("sesam {} (answering op for agents)", crate::version());
-            0
+            let version = format!("sesam {} (answering op for agents)", crate::version());
+            answer("the version", |out| writeln!(out, "{version}"))
         }
         Some("read") => read::read(&Context::from_env(), &args[1..]),
         Some("inject") => inject::inject(&Context::from_env(), &args[1..]),

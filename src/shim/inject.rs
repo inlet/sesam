@@ -2,10 +2,10 @@
 //!
 //! Copies a template, replacing every secret reference in it by its value.
 
-use super::{refuse, resolve, unsupported, write_private_file, Context};
+use super::{answer, refuse, resolve, unsupported, write_private_file, Context};
 use crate::protocol::Code;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::ops::Range;
 use std::path::PathBuf;
 use zeroize::Zeroizing;
@@ -141,14 +141,10 @@ pub fn inject(ctx: &Context, args: &[OsString]) -> i32 {
         filled.extend_from_slice(&template[at..]);
     }
 
-    let written = match &out_file {
-        Some(file) => write_private_file(file, &filled),
-        None => {
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(&filled).and_then(|()| stdout.flush())
-        }
+    let Some(file) = &out_file else {
+        return answer("the result", |out| out.write_all(&filled));
     };
-    match written {
+    match write_private_file(file, &filled) {
         Ok(()) => 0,
         Err(error) => refuse(Code::Internal, None, Some(&format!("the result could not be written: {error}"))),
     }
