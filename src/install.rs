@@ -596,11 +596,14 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
             };
             removed.push("the hook");
         }
-        console.say(&format!(
-            "sesam: the installed op did not answer like the real op, so {} {} taken out again.",
-            listed(&removed),
-            if removed.len() == 1 { "was" } else { "were" }
-        ));
+        console.say(&match &through_sesam {
+            Err(error) => format!("sesam: the installed op could not be started: {error}.{}", taken_out(&removed)),
+            Ok(_) => format!(
+                "sesam: the installed op did not answer like the real op, so {} {} taken out again.",
+                listed(&removed),
+                if removed.len() == 1 { "was" } else { "were" }
+            ),
+        });
         return 70;
     }
 

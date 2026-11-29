@@ -9,12 +9,14 @@ use sesam::install::{
 };
 use sesam::paths::Paths;
 use sesam::protocol::{Code, Request};
+use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use support::{fixture, run_with_stdin, stderr, stdout, Sandbox, ScriptedConsole, HOUR, SESAM_BIN};
 
@@ -27,6 +29,61 @@ const SETTINGS: &str = r#"{
   },
   "zzz_last": true
 }"#;
+
+/// Every test here that starts a process, or writes a program and runs it,
+/// takes its sandbox from `sandbox()`, and those tests run one at a time,
+/// except on macOS.
+///
+/// install copies sesam and starts the copy right away. Linux does not start
+/// a file that a process holds open for writing, and a process that another
+/// test thread starts during the copy holds it open until it runs its own
+/// program: the start then fails with "Text file busy". A real install runs
+/// on one thread and does not meet this. macOS starts such a file; there the
+/// tests keep running side by side, as one at a time they take ten times as
+/// long.
+static TURN: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// Whether this test has its sandbox already: on Linux a second one
+    /// would wait for ever on the first.
+    static HAS_SANDBOX: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A sandbox, used while it is this test's turn.
+struct Turn {
+    sandbox: Sandbox,
+    // Fields are dropped in the order they are declared: the sandbox is
+    // cleared up within the turn.
+    _turn: Option<MutexGuard<'static, ()>>,
+}
+
+impl std::ops::Deref for Turn {
+    type Target = Sandbox;
+
+    fn deref(&self) -> &Sandbox {
+        &self.sandbox
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        HAS_SANDBOX.set(false);
+    }
+}
+
+fn sandbox() -> Turn {
+    assert!(!HAS_SANDBOX.replace(true), "one sandbox() per test");
+    // A test that failed in its turn does not stop the others.
+    let turn = (!cfg!(target_os = "macos")).then(|| TURN.lock().unwrap_or_else(PoisonError::into_inner));
+    Turn { sandbox: Sandbox::new(), _turn: turn }
+}
+
+#[test]
+#[should_panic(expected = "one sandbox() per test")]
+fn a_second_sandbox_in_one_test_is_refused() {
+    let _first = sandbox();
+    let _second = sandbox();
+}
 
 fn opts(sb: &Sandbox) -> InstallOpts {
     let bin = sb.home.join(".local/bin");
@@ -156,7 +213,7 @@ fn remove_hook_leaves_other_hooks() {
 
 #[test]
 fn install_creates_binary_link_hook_and_backup() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[true]);
 
@@ -193,7 +250,7 @@ fn install_creates_binary_link_hook_and_backup() {
 
 #[test]
 fn install_works_without_an_existing_settings_file() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
 
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
@@ -203,7 +260,7 @@ fn install_works_without_an_existing_settings_file() {
 
 #[test]
 fn installed_op_outside_claude_code_answers_like_the_real_op() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
     let bin = sb.home.join(".local/bin");
@@ -242,7 +299,7 @@ fn installed_op_outside_claude_code_answers_like_the_real_op() {
 
 #[test]
 fn refuses_when_another_op_is_already_there() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let bin = sb.home.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
@@ -261,7 +318,7 @@ fn refuses_when_another_op_is_already_there() {
 
 #[test]
 fn refuses_without_a_real_op() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut without = opts(&sb);
     without.real_op = None;
     let mut console = ScriptedConsole::answering(&[]);
@@ -274,7 +331,7 @@ fn refuses_without_a_real_op() {
 
 #[test]
 fn refuses_on_invalid_settings_json() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, "{ not json");
     let mut console = ScriptedConsole::answering(&[]);
 
@@ -292,7 +349,7 @@ fn refuses_on_invalid_settings_json() {
 
 #[test]
 fn refuses_in_agent_session_and_without_a_terminal() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
 
     let mut inside = opts(&sb);
     inside.in_agent_session = true;
@@ -323,7 +380,7 @@ fn refuses_in_agent_session_and_without_a_terminal() {
 
 #[test]
 fn answering_no_changes_nothing() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[false]);
 
@@ -337,7 +394,7 @@ fn answering_no_changes_nothing() {
 
 #[test]
 fn a_hand_over_that_does_not_work_is_undone() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     // The "real op" is not called op, so the installed op cannot find it
     // on the PATH the check uses.
@@ -359,8 +416,29 @@ fn a_hand_over_that_does_not_work_is_undone() {
 }
 
 #[test]
+fn an_installed_op_that_cannot_be_started_says_why() {
+    let sb = sandbox();
+    // A script whose interpreter is missing: its copy cannot be started.
+    let unstartable = sb.home.join("unstartable");
+    fs::write(&unstartable, "#!/nonexistent/interpreter\n").unwrap();
+    let mut broken = opts(&sb);
+    broken.exe = unstartable;
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&broken, &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert_eq!(
+        console.lines.last().unwrap(),
+        "sesam: the installed op could not be started: No such file or directory (os error 2). \
+         The link and the hook were taken out again."
+    );
+    assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
+}
+
+#[test]
 fn uninstall_removes_only_what_install_added() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
@@ -395,7 +473,7 @@ fn uninstall_removes_only_what_install_added() {
 fn a_reinstall_that_fails_the_check_takes_the_link_out() {
     // If op through sesam does not answer like the real op, the owner's op
     // is broken for as long as the link is there, whoever made the link.
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
@@ -421,7 +499,7 @@ fn a_reinstall_that_fails_the_check_takes_the_link_out() {
 
 #[test]
 fn install_gives_other_agents_a_skill_and_uninstall_takes_it_away() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let someone_elses = sb.home.join(".agents/skills/other/SKILL.md");
     fs::create_dir_all(someone_elses.parent().unwrap()).unwrap();
     fs::write(&someone_elses, "---\nname: other\n---\n").unwrap();
@@ -442,7 +520,7 @@ fn install_gives_other_agents_a_skill_and_uninstall_takes_it_away() {
 
 #[test]
 fn a_reinstall_does_not_promise_a_hook_or_backup_it_will_not_make() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut first = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut first), 0, "{}", first.text());
@@ -475,7 +553,7 @@ fn settings_in_dotfiles(sb: &Sandbox) -> PathBuf {
 
 #[test]
 fn install_and_uninstall_keep_a_linked_settings_file_linked() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let kept = settings_in_dotfiles(&sb);
     fs::write(&kept, SETTINGS).unwrap();
 
@@ -498,7 +576,7 @@ fn install_and_uninstall_keep_a_linked_settings_file_linked() {
 
 #[test]
 fn install_makes_the_file_a_settings_link_points_at() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let kept = settings_in_dotfiles(&sb);
 
     let mut console = ScriptedConsole::answering(&[true]);
@@ -511,7 +589,7 @@ fn install_makes_the_file_a_settings_link_points_at() {
 
 #[test]
 fn install_follows_a_settings_link_to_another_link() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let kept = sb.home.join("dotfiles/claude/settings.json");
     fs::create_dir_all(kept.parent().unwrap()).unwrap();
     fs::write(&kept, SETTINGS).unwrap();
@@ -533,7 +611,7 @@ fn install_follows_a_settings_link_to_another_link() {
 
 #[test]
 fn install_does_not_make_the_folder_a_settings_link_points_into() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     fs::create_dir_all(sb.home.join(".claude")).unwrap();
     // The repository was moved, or is on a volume that is not mounted.
     let gone = "../gone/claude/settings.json";
@@ -551,7 +629,7 @@ fn install_does_not_make_the_folder_a_settings_link_points_into() {
 
 #[test]
 fn a_failed_check_leaves_a_settings_link_as_it_was() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let kept = settings_in_dotfiles(&sb);
     // The "real op" is not called op, so the installed op cannot find it
     // on the PATH the check uses.
@@ -583,7 +661,7 @@ const INSTALLED: &str =
 
 #[test]
 fn install_on_omarchy_puts_op_in_its_own_directory() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[true]);
 
@@ -612,7 +690,7 @@ fn install_on_omarchy_puts_op_in_its_own_directory() {
 
 #[test]
 fn sesams_op_in_its_own_directory_answers_agents() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&omarchy_opts(&sb), &mut console), 0, "{}", console.text());
     let project = sb.project_with_manifest("p");
@@ -627,7 +705,7 @@ fn sesams_op_in_its_own_directory_answers_agents() {
 
 #[test]
 fn a_reinstall_on_omarchy_keeps_what_is_there() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut first = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&omarchy_opts(&sb), &mut first), 0, "{}", first.text());
 
@@ -650,7 +728,7 @@ fn a_reinstall_on_omarchy_keeps_what_is_there() {
 
 #[test]
 fn install_on_omarchy_refuses_a_dropin_that_is_not_ours() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     fs::create_dir_all(dropin(&sb).parent().unwrap()).unwrap();
     fs::write(dropin(&sb), "export FOO=1\n").unwrap();
     let mut console = ScriptedConsole::answering(&[true]);
@@ -670,7 +748,7 @@ fn install_on_omarchy_refuses_a_dropin_that_is_not_ours() {
 
 #[test]
 fn install_on_omarchy_refuses_an_op_that_is_not_ours() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     fs::create_dir_all(own_op(&sb).parent().unwrap()).unwrap();
     fs::write(own_op(&sb), "#!/bin/sh\necho someone else's op\n").unwrap();
     let mut console = ScriptedConsole::answering(&[true]);
@@ -690,7 +768,7 @@ fn install_on_omarchy_refuses_an_op_that_is_not_ours() {
 
 #[test]
 fn a_failed_check_on_omarchy_takes_link_and_dropin_out() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     // The "real op" is not called op, so the installed op cannot find it
     // on the PATH the check uses.
@@ -736,7 +814,7 @@ fn settings_that_cannot_be_written_take_out_what_this_run_made() {
     if running_as_root() {
         return;
     }
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     settings_read_only(&sb, true);
     let mut console = ScriptedConsole::answering(&[true]);
@@ -761,7 +839,7 @@ fn settings_that_cannot_be_written_keep_what_was_already_there() {
     if running_as_root() {
         return;
     }
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&omarchy_opts(&sb), &mut console), 0, "{}", console.text());
     // The hook was taken out by hand since.
@@ -788,7 +866,7 @@ fn uninstall_keeps_the_program_while_the_hook_cannot_be_removed() {
     if running_as_root() {
         return;
     }
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
@@ -822,7 +900,7 @@ fn uninstall_keeps_the_program_while_the_hook_cannot_be_removed() {
 fn uninstall_keeps_the_program_while_the_settings_cannot_be_read() {
     // A hand edit gone wrong: settings that are no longer JSON may still hold
     // the hook, which runs ~/.local/bin/sesam again once the file is mended.
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
     let installed = fs::read_to_string(settings_file(&sb)).unwrap();
@@ -862,7 +940,7 @@ const NOT_CONFIRMED: &str = "sesam: the background process did not confirm the l
 fn uninstall_locks_what_is_unlocked() {
     // A background process that kept running would hold the values and
     // answer on its socket until the unlock ends, with sesam gone.
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
     sb.load(HOUR, fixture("p1"));
@@ -899,7 +977,7 @@ fn background_process_that_does_not_confirm(sb: &Sandbox) {
 #[test]
 fn uninstall_keeps_the_program_while_the_lock_is_not_confirmed() {
     // The values may still be held, and `sesam lock` is how they go.
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
@@ -938,7 +1016,7 @@ fn an_unconfirmed_lock_and_a_hook_that_cannot_be_removed_are_both_reported() {
     if running_as_root() {
         return;
     }
-    let sb = Sandbox::new();
+    let sb = sandbox();
     write_settings(&sb, SETTINGS);
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
@@ -964,7 +1042,7 @@ fn an_unconfirmed_lock_and_a_hook_that_cannot_be_removed_are_both_reported() {
 
 #[test]
 fn an_unconfirmed_lock_is_reported_when_the_program_is_already_gone() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
     fs::remove_file(sb.home.join(".local/bin/sesam")).unwrap();
@@ -984,7 +1062,7 @@ fn uninstall_finishes_where_no_socket_can_be() {
     // A state directory so deep that a socket path in it is too long: no
     // background process can listen there, so nothing is held, although the
     // connect fails for another reason than a missing socket.
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
     let deep = Paths::under(&sb.sesam_home.join("d".repeat(100)));
@@ -998,7 +1076,7 @@ fn uninstall_finishes_where_no_socket_can_be() {
 
 #[test]
 fn uninstall_on_omarchy_removes_link_dropin_and_directory() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let env_d = sb.home.join(".config/uwsm/env.d");
     fs::create_dir_all(&env_d).unwrap();
     fs::write(env_d.join("50-omarchy-language"), "export LANG=nl_NL.UTF-8\n").unwrap();
@@ -1020,7 +1098,7 @@ fn uninstall_on_omarchy_removes_link_dropin_and_directory() {
 
 #[test]
 fn without_uwsm_a_late_local_bin_only_gets_the_note() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let mut plain = omarchy_opts(&sb);
     plain.uwsm = false;
     let mut console = ScriptedConsole::answering(&[true]);
@@ -1035,7 +1113,7 @@ fn without_uwsm_a_late_local_bin_only_gets_the_note() {
 
 #[test]
 fn uwsm_counts_only_when_it_runs_the_session() {
-    let sb = Sandbox::new();
+    let sb = sandbox();
     let dir = |name: &str, script: &str| {
         let dir = sb.home.join(name);
         fs::create_dir_all(&dir).unwrap();
