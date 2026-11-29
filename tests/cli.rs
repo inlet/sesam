@@ -5,6 +5,7 @@ mod support;
 use sesam::log::{self, Event};
 use sesam::protocol::{Code, Response};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -144,6 +145,9 @@ fn background_process_without_confirmation(sb: &Sandbox, how: NoConfirmation) {
     });
 }
 
+const NOT_CONFIRMED: &str = "sesam: the background process did not confirm the lock. \
+     It may hold values until the unlock ends; run `sesam lock` again, or end the `sesam daemon` process.\n";
+
 #[test]
 fn a_lock_that_is_not_confirmed_is_reported() {
     let sb = Sandbox::new();
@@ -157,11 +161,19 @@ fn a_lock_that_is_not_confirmed_is_reported() {
         let out = sesam(&sb, &sb.home, false, &["lock"]);
         assert_eq!(out.status.code(), Some(70), "{how:?}");
         assert_eq!(stdout(&out), "", "{how:?}");
-        assert_eq!(
-            stderr(&out),
-            "sesam: the background process did not confirm the lock. It may still hold values; run `sesam lock` again.\n",
-            "{how:?}"
-        );
+        assert_eq!(stderr(&out), NOT_CONFIRMED, "{how:?}");
+    }
+
+    // A background process that may not be reached, as from a sandbox.
+    // Root passes every permission check, so this part needs another user.
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        let state_dir = &sb.paths().state_dir;
+        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let out = sesam(&sb, &sb.home, false, &["lock"]);
+        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(out.status.code(), Some(70), "stderr: {}", stderr(&out));
+        assert_eq!(stderr(&out), NOT_CONFIRMED);
     }
 
     // Leave nothing for the sandbox to lock when it is dropped.
