@@ -48,7 +48,7 @@ pub fn item(ctx: &Context, args: &[OsString]) -> i32 {
     let project = match ctx.ready() {
         Ok(project) => project,
         Err(code) => {
-            ctx.record("item", &reference, code.as_str());
+            ctx.record("item", std::slice::from_ref(&reference), code.as_str());
             return refuse(code, Some(&reference), None);
         }
     };
@@ -57,7 +57,7 @@ pub fn item(ctx: &Context, args: &[OsString]) -> i32 {
         Request::Item { project: project.id.clone(), item: item.to_string(), vault: vault.map(str::to_string) };
     match client::request(&ctx.paths, &request) {
         Ok(Response::Item { id, title, vault_id, vault_name }) => {
-            ctx.record("item", &reference, "served");
+            ctx.record("item", std::slice::from_ref(&reference), "served");
             let json = serde_json::json!({
                 "id": id,
                 "title": title,
@@ -67,7 +67,7 @@ pub fn item(ctx: &Context, args: &[OsString]) -> i32 {
             0
         }
         Ok(Response::Refused { code, .. }) | Err(code) => {
-            ctx.record("item", &reference, code.as_str());
+            ctx.record("item", std::slice::from_ref(&reference), code.as_str());
             refuse(code, Some(&reference), None)
         }
         Ok(_) => refuse(Code::Internal, None, None),

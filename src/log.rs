@@ -26,8 +26,14 @@ pub struct Event {
     /// `read`, `run`, `inject` or `item`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// A request names its one reference here, an approval its entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// A request that asked for several references at once names them here,
+    /// in the order asked. Lines written before sesam logged a call as one
+    /// request have one line per reference, each in `reference`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,6 +41,13 @@ pub struct Event {
     /// The requesting process's parents, nearest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<Proc>,
+}
+
+impl Event {
+    /// Every reference this event names, from either field.
+    pub fn all_references(&self) -> Vec<&str> {
+        self.reference.iter().chain(&self.references).map(String::as_str).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +260,34 @@ mod tests {
         assert_eq!(text.lines().count(), 2);
         let mode = fs::metadata(paths.log_file()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn an_event_names_its_references_from_either_field() {
+        let old: Event = serde_json::from_str(r#"{"time":1,"event":"request","reference":"op://v/a/x"}"#).unwrap();
+        assert_eq!(old.all_references(), ["op://v/a/x"]);
+
+        let call = Event {
+            event: "request".to_string(),
+            references: vec!["op://v/a/x".to_string(), "op://v/b/y".to_string()],
+            ..Event::default()
+        };
+        let line = serde_json::to_string(&call).unwrap();
+        assert!(line.contains(r#""references":["op://v/a/x","op://v/b/y"]"#), "{line}");
+        assert!(!line.contains(r#""reference":"#), "{line}");
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), call);
+        assert_eq!(call.all_references(), ["op://v/a/x", "op://v/b/y"]);
+
+        let none = serde_json::to_string(&Event::default()).unwrap();
+        assert!(!none.contains("reference"), "{none}");
+        assert!(Event::default().all_references().is_empty());
+
+        let both = Event {
+            reference: Some("op://v/a/x".to_string()),
+            references: vec!["op://v/b/y".to_string(), "op://v/c/z".to_string()],
+            ..Event::default()
+        };
+        assert_eq!(both.all_references(), ["op://v/a/x", "op://v/b/y", "op://v/c/z"]);
     }
 
     #[test]

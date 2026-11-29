@@ -3,6 +3,7 @@
 
 mod support;
 
+use sesam::log::{self, Event};
 use sesam::protocol::Request;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -26,6 +27,45 @@ fn output(mut cmd: Command) -> Output {
 
 fn write_env(dir: &Path, text: &str) {
     fs::write(dir.join(".env"), text).unwrap();
+}
+
+/// The requests in the sandbox's log, oldest first.
+fn requests(sb: &Sandbox) -> Vec<Event> {
+    log::read(&sb.paths()).into_iter().filter(|event| event.event == "request").collect()
+}
+
+const USER_REF: &str = "op://Private/App Store Connect/username";
+
+#[test]
+fn a_call_is_logged_once_with_all_its_references() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    // The same reference from the environment is asked, and listed, once.
+    let mut cmd = op_run(&sb, &project, &["--env-file=.env", "--", "true"]);
+    cmd.env("DIRECT", TOKEN_REF);
+    let out = output(cmd);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+
+    let logged = requests(&sb);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].kind.as_deref(), Some("run"));
+    assert_eq!(logged[0].outcome.as_deref(), Some("served"));
+    assert_eq!(logged[0].reason.as_deref(), Some("run the command"));
+    assert_eq!(logged[0].reference, None);
+    assert_eq!(logged[0].references, [TOKEN_REF, USER_REF]);
+
+    // Refused for the whole call: still one request, with every reference.
+    let locked = Sandbox::new();
+    let project = locked.project_with_manifest("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    let out = output(op_run(&locked, &project, &["--env-file=.env", "--", "true"]));
+    assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));
+
+    let logged = requests(&locked);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].outcome.as_deref(), Some("locked"));
+    assert_eq!(logged[0].references, [TOKEN_REF, USER_REF]);
 }
 
 #[test]
@@ -115,6 +155,13 @@ fn refusal_stops_before_the_command_starts() {
     assert_eq!(out.status.code(), Some(77));
     assert!(stderr(&out).starts_with("sesam: not_approved: op://Private/Cloudflare API/other "));
     assert!(!marker.exists(), "the command ran although a reference was refused");
+    // The log names the reference that was refused, and only that one: the
+    // other one is approved.
+    let logged = requests(&sb);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].outcome.as_deref(), Some("not_approved"));
+    assert_eq!(logged[0].reference.as_deref(), Some("op://Private/Cloudflare API/other"));
+    assert!(logged[0].references.is_empty(), "{logged:?}");
 
     // Without a reason nothing runs either.
     let mut cmd = op_run(&sb, &project, &["--", "touch", marker.to_str().unwrap()]);
