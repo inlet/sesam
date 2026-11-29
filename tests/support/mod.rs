@@ -8,8 +8,9 @@ use sesam::protocol::{Code, Request, Response};
 use sesam::vault::{Exact, Field, File, Item, ProjectSecrets, Secret};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -256,6 +257,57 @@ impl Sandbox {
     pub fn request(&self, request: &Request) -> Result<Response, Code> {
         sesam::client::request(&self.paths(), request)
     }
+
+    /// Put a stand-in background process on the sandbox's socket that never
+    /// confirms a request. Replace or remove the socket before the sandbox
+    /// is dropped: the drop sends a Lock, which a silent stand-in keeps
+    /// waiting until the 2-second timeout.
+    pub fn background_process_without_confirmation(&self, how: NoConfirmation) {
+        let socket = self.paths().socket();
+        fs::create_dir_all(&self.paths().state_dir).expect("state dir");
+        let _ = fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).expect("bind the stand-in");
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                match how {
+                    NoConfirmation::HangUp => {}
+                    NoConfirmation::Silence => held.push(stream),
+                    NoConfirmation::Refusal => {
+                        let refusal = Response::Refused { code: Code::Internal, reference: None };
+                        let mut reply = serde_json::to_vec(&refusal).expect("refusal");
+                        reply.push(b'\n');
+                        let _ = stream.write_all(&reply);
+                    }
+                }
+            }
+        });
+    }
+
+    /// A socket that nobody listens on any more, as a crash leaves it.
+    pub fn stale_socket(&self) {
+        let socket = self.paths().socket();
+        fs::create_dir_all(&self.paths().state_dir).expect("state dir");
+        let _ = fs::remove_file(&socket);
+        drop(UnixListener::bind(&socket).expect("bind"));
+    }
+}
+
+/// What a stand-in background process does with each request it takes.
+#[derive(Clone, Copy, Debug)]
+pub enum NoConfirmation {
+    /// Hangs up without a word.
+    HangUp,
+    /// Keeps the connection open and says nothing until the client stops waiting.
+    Silence,
+    /// Answers with a refusal.
+    Refusal,
+}
+
+impl NoConfirmation {
+    pub const ALL: [NoConfirmation; 3] = [NoConfirmation::HangUp, NoConfirmation::Silence, NoConfirmation::Refusal];
 }
 
 impl Drop for Sandbox {
