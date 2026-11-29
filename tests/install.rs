@@ -9,6 +9,7 @@ use sesam::install::{
 };
 use sesam::paths::Paths;
 use sesam::protocol::{Code, Request};
+use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
@@ -29,7 +30,9 @@ const SETTINGS: &str = r#"{
   "zzz_last": true
 }"#;
 
-/// The tests here that start processes run one at a time, except on macOS.
+/// Every test here that starts a process, or writes a program and runs it,
+/// takes its sandbox from `sandbox()`, and those tests run one at a time,
+/// except on macOS.
 ///
 /// install copies sesam and starts the copy right away. Linux does not start
 /// a file that a process holds open for writing, and a process that another
@@ -40,11 +43,17 @@ const SETTINGS: &str = r#"{
 /// long.
 static TURN: Mutex<()> = Mutex::new(());
 
-/// A sandbox, used while it is this test's turn. One per test: a second
-/// one would wait for ever on the first.
+thread_local! {
+    /// Whether this test has its sandbox already: on Linux a second one
+    /// would wait for ever on the first.
+    static HAS_SANDBOX: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A sandbox, used while it is this test's turn.
 struct Turn {
     sandbox: Sandbox,
-    // Fields go in order: the sandbox is cleared up within the turn.
+    // Fields are dropped in the order they are declared: the sandbox is
+    // cleared up within the turn.
     _turn: Option<MutexGuard<'static, ()>>,
 }
 
@@ -56,10 +65,24 @@ impl std::ops::Deref for Turn {
     }
 }
 
+impl Drop for Turn {
+    fn drop(&mut self) {
+        HAS_SANDBOX.set(false);
+    }
+}
+
 fn sandbox() -> Turn {
+    assert!(!HAS_SANDBOX.replace(true), "one sandbox() per test");
     // A test that failed in its turn does not stop the others.
     let turn = (!cfg!(target_os = "macos")).then(|| TURN.lock().unwrap_or_else(PoisonError::into_inner));
     Turn { sandbox: Sandbox::new(), _turn: turn }
+}
+
+#[test]
+#[should_panic(expected = "one sandbox() per test")]
+fn a_second_sandbox_in_one_test_is_refused() {
+    let _first = sandbox();
+    let _second = sandbox();
 }
 
 fn opts(sb: &Sandbox) -> InstallOpts {
