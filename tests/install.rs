@@ -405,10 +405,10 @@ fn an_installed_op_that_cannot_be_started_says_why() {
     let code = install(&broken, &mut console);
 
     assert_eq!(code, 70, "{}", console.text());
-    let last = console.lines.last().unwrap();
-    assert!(
-        last.starts_with("sesam: the installed op could not be started (No such file or directory (os error 2))"),
-        "{last}"
+    assert_eq!(
+        console.lines.last().unwrap(),
+        "sesam: the installed op could not be started: No such file or directory (os error 2). \
+         The link and the hook were taken out again."
     );
     assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
 }
