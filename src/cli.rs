@@ -233,9 +233,9 @@ fn status() -> i32 {
             println!("Unlocked until {}", timefmt::clock(expires_at));
             // A name is a directory's name, which an agent can choose.
             let names: Vec<String> = projects.iter().map(|project| unlock::printable(&project.name)).collect();
-            let width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0) + 2;
+            let width = names.iter().map(|name| unlock::columns(name)).max().unwrap_or(0) + 2;
             for (name, project) in names.iter().zip(&projects) {
-                println!("  {name:<width$}{}", entries(project.entries));
+                println!("  {}{}", unlock::pad(name, width), entries(project.entries));
             }
         }
         Reply::Answer(Response::Status { .. }) | Reply::NothingRuns => println!("Locked."),

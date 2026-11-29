@@ -108,6 +108,36 @@ fn status_shows_names_with_control_and_format_characters_replaced() {
     assert!(!text.contains(['\u{1b}', '\u{202E}']), "{text:?}");
 }
 
+/// A terminal gives a CJK character or an emoji two columns, an emoji
+/// built with a zero-width joiner two for the whole of it, and a combining
+/// accent none. The entries start in one column all the same.
+#[test]
+fn status_lines_up_wide_zero_width_and_emoji_names() {
+    let sb = Sandbox::new();
+    let names = ["bleep", "日本", "cafe\u{301}", "🚀-app", "\u{1F469}\u{200D}\u{1F4BB}"];
+    let projects = ["a", "b", "c", "d", "e"]
+        .into_iter()
+        .zip(names)
+        .map(|(id, name)| (id.to_string(), ProjectSecrets { name: name.to_string(), ..fixture_secrets() }));
+    sb.load(HOUR, projects.collect());
+
+    let out = sesam(&sb, &sb.home, false, &["status"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[1..],
+        [
+            "  bleep   4 entries",
+            "  日本    4 entries",
+            "  cafe\u{301}    4 entries",
+            "  🚀-app  4 entries",
+            "  \u{1F469}\u{200D}\u{1F4BB}      4 entries",
+        ],
+        "{text:?}"
+    );
+}
+
 /// `sesam check` names the project it runs in, by its directory's name.
 #[test]
 fn check_shows_the_name_with_control_and_format_characters_replaced() {
