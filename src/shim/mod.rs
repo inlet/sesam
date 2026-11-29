@@ -13,6 +13,7 @@ use crate::manifest::{self, MANIFEST_PATH};
 use crate::paths::Paths;
 use crate::project::{self, Project};
 use crate::protocol::{Code, Request, Response};
+use crate::unlock::printable;
 use crate::vault::Secret;
 use std::env;
 use std::ffi::OsString;
@@ -192,7 +193,10 @@ pub fn resolve(ctx: &Context, kind: &str, refs: &[String]) -> Result<Vec<Secret>
 }
 
 /// Say on stderr why a call is refused, in one stable line that starts with
-/// `sesam: <code>:`, and return the exit code for it.
+/// `sesam: <code>:`, and return the exit code for it. The reference and the
+/// detail come from the caller (arguments, files, the environment) and go
+/// through `printable`, so a line break or an escape sequence in them
+/// cannot add a line or rewrite one.
 pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 {
     let reference = reference.unwrap_or("that reference");
     let text = match code {
@@ -219,7 +223,7 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
             .to_string(),
         Code::Internal => detail.unwrap_or("something went wrong").to_string(),
     };
-    eprintln!("sesam: {}: {text}", code.as_str());
+    eprintln!("sesam: {}: {}", code.as_str(), printable(&text));
     code.exit_code()
 }
 

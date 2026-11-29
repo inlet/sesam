@@ -159,6 +159,32 @@ fn unapproved_reference_exits_77_and_is_logged_with_its_reason() {
     );
 }
 
+/// A refusal is one line that starts with `sesam: <code>:`, and it names
+/// what the agent asked for. A line break, an escape sequence or a
+/// right-to-left override in that cannot add a line, rewrite one or turn
+/// one around.
+#[test]
+fn a_refusal_shows_the_reference_on_one_line_without_control_or_format_characters() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    let broken = op(&sb, &project, Some("test"), &["read", "op://Private/A/b\u{1b}[2K\nsesam: locked: x"]);
+    assert_eq!(broken.status.code(), Some(70));
+    assert_eq!(
+        stderr(&broken),
+        "sesam: internal: 'op://Private/A/b\u{FFFD}[2K\u{FFFD}sesam: locked: x' \
+         is not a usable secret reference: it contains a control character\n"
+    );
+
+    let reversed = op(&sb, &project, Some("test"), &["read", "op://Private/Cloudflare API/to\u{202E}ken"]);
+    assert_eq!(reversed.status.code(), Some(77));
+    assert_eq!(
+        stderr(&reversed),
+        "sesam: not_approved: op://Private/Cloudflare API/to\u{FFFD}ken is not approved for this project. \
+         Add it to .agents/vault.json; the owner approves it at the next 'sesam unlock'.\n"
+    );
+}
+
 #[test]
 fn project_without_manifest_exits_66() {
     let sb = Sandbox::new();

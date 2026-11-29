@@ -51,7 +51,8 @@ pub(crate) struct Printable<'a>(pub(crate) &'a mut dyn Console);
 /// zero-width joiner between two pictographs stays, as it builds one emoji
 /// out of several. Everything else passes as it is, also the few
 /// characters that show nothing but are not format characters, such as
-/// variation selectors. `sesam log` prints through it too.
+/// variation selectors. `sesam log`, `status` and `check`, the session
+/// hook and the refusals of `op` print through it too.
 pub(crate) fn printable(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let joins_emoji = |index: usize| {
