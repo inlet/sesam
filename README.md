@@ -109,7 +109,8 @@ Unlocked until 11:00
 - Half an hour before the end you get a notification, if agents were still
   using secrets in the last hour.
 - `sesam status` shows whether sesam is unlocked, until when, and for which
-  projects.
+  projects. If the background process does not answer, `sesam status` says
+  so and exits with 70.
 - `sesam lock` wipes everything at once. A reboot does the same. If the
   background process does not confirm the lock, `sesam lock` says so and
   exits with 70. It needs no terminal, so a script or a keyboard shortcut

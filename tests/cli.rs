@@ -71,6 +71,13 @@ fn status_lists_projects_and_expiry() {
     assert_eq!(locked.status.code(), Some(0));
     assert_eq!(stdout(&locked), "Locked.\n");
 
+    // A background process that answers but holds nothing: started and
+    // not loaded yet, or at the end of its unlock.
+    sb.start_daemon(&[("SESAM_NOTIFY_CMD", std::ffi::OsStr::new("/usr/bin/true"))]);
+    let empty = sesam(&sb, &sb.home, false, &["status"]);
+    assert_eq!(empty.status.code(), Some(0), "stderr: {}", stderr(&empty));
+    assert_eq!(stdout(&empty), "Locked.\n");
+
     sb.load(HOUR, fixture("p1"));
     let unlocked = sesam(&sb, &sb.home, false, &["status"]);
     assert_eq!(unlocked.status.code(), Some(0));
@@ -78,6 +85,43 @@ fn status_lists_projects_and_expiry() {
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].strip_prefix("Unlocked until ").is_some_and(is_clock), "{text}");
     assert_eq!(lines[1..], ["  bleep  4 entries"]);
+}
+
+const STATUS_NOT_CONFIRMED: &str = "sesam: the background process did not confirm whether sesam is locked. \
+     It may hold values until the unlock ends; run `sesam lock`, or end the `sesam daemon` process.\n";
+
+#[test]
+fn a_status_that_is_not_answered_is_reported() {
+    let sb = Sandbox::new();
+
+    // The owner runs `sesam status` to check that everything is closed. A
+    // background process that does not answer may still hold values.
+    for how in NoConfirmation::ALL {
+        sb.background_process_without_confirmation(how);
+        let out = sesam(&sb, &sb.home, false, &["status"]);
+        assert_eq!(out.status.code(), Some(70), "{how:?}");
+        assert_eq!(stdout(&out), "", "{how:?}");
+        assert_eq!(stderr(&out), STATUS_NOT_CONFIRMED, "{how:?}");
+    }
+
+    // A background process that may not be reached, as from a sandbox.
+    // Root passes every permission check, so this part needs another user.
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        let state_dir = &sb.paths().state_dir;
+        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let out = sesam(&sb, &sb.home, false, &["status"]);
+        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(out.status.code(), Some(70), "stdout: {}", stdout(&out));
+        assert_eq!(stderr(&out), STATUS_NOT_CONFIRMED);
+    }
+
+    // A socket that nobody listens on any more, as a crash leaves it:
+    // nothing runs, so nothing is held.
+    sb.stale_socket();
+    let stale = sesam(&sb, &sb.home, false, &["status"]);
+    assert_eq!(stale.status.code(), Some(0), "stderr: {}", stderr(&stale));
+    assert_eq!(stdout(&stale), "Locked.\n");
 }
 
 #[test]

@@ -1,5 +1,6 @@
-//! One request to the background process. It never waits long: when nobody
-//! answers, the caller is told at once that sesam is locked or expired.
+//! One request to the background process. It never waits long. For an
+//! agent's request, nobody answering means sesam is locked or expired; the
+//! owner's commands also learn whether one may still hold values.
 
 use crate::log;
 use crate::paths::Paths;
@@ -28,21 +29,43 @@ pub fn request(paths: &Paths, request: &Request) -> Result<Response, Code> {
     exchange(stream, request).ok_or(Code::Locked)
 }
 
-/// Ask the background process to wipe everything and stop. True when no
-/// values are held any more: it answered, or none is running (no socket,
-/// or nobody listening on it). False when one may still hold them: it did
-/// not answer in time, answered something else, or could not be reached.
+/// What became of a request, for a caller that must know whether values
+/// may still be held.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// The background process answered.
+    Answer(Response),
+    /// None is running: there is no socket, or nobody listens on it. No
+    /// values are held.
+    NothingRuns,
+    /// One may be running and hold values, but no answer came: it did not
+    /// answer in time, hung up, said something unreadable, or could not be
+    /// reached.
+    NoAnswer,
+}
+
+/// Send one request and say what became of it. Unlike `request`, a
+/// background process that does not answer is told apart from none at all.
 ///
-/// One case passes for "nobody listening" while values are still held: on
+/// One case passes for "nobody listens" while values are still held: on
 /// macOS a connect is also refused when the queue of waiting connections
 /// is full, which happens only when something stopped the whole process
 /// (`kill -STOP`). A process that merely hangs on a request still takes
-/// connections, and gets false here.
-pub fn lock(paths: &Paths) -> bool {
+/// connections, and gets `NoAnswer`.
+pub fn ask(paths: &Paths, request: &Request) -> Reply {
     match UnixStream::connect(paths.socket()) {
-        Ok(stream) => exchange(stream, &Request::Lock) == Some(Response::Ok),
-        Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused),
+        Ok(stream) => exchange(stream, request).map_or(Reply::NoAnswer, Reply::Answer),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => Reply::NothingRuns,
+        Err(_) => Reply::NoAnswer,
     }
+}
+
+/// Ask the background process to wipe everything and stop. True when no
+/// values are held any more: it answered, or none is running. False when
+/// one may still hold them: it did not answer, or answered something else.
+/// See `ask` for the one case that passes for "none is running".
+pub fn lock(paths: &Paths) -> bool {
+    matches!(ask(paths, &Request::Lock), Reply::Answer(Response::Ok) | Reply::NothingRuns)
 }
 
 fn exchange(mut stream: UnixStream, request: &Request) -> Option<Response> {
