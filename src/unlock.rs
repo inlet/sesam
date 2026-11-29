@@ -43,7 +43,10 @@ pub struct UnlockOpts {
 /// the terminal.
 pub(crate) struct Printable<'a>(pub(crate) &'a mut dyn Console);
 
-fn printable(text: &str) -> String {
+/// The text with every control character replaced, so it can only show
+/// itself, never move the cursor or clear a line. `sesam log` prints
+/// through it too.
+pub(crate) fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { char::REPLACEMENT_CHARACTER } else { c }).collect()
 }
 

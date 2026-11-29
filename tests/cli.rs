@@ -242,6 +242,30 @@ fn log_filters_refusals() {
     assert_eq!(lines(&["log", "--project=bleep", "--since=1h", "--refused"]).len(), 0);
 }
 
+/// The reason is the agent's own text. An escape sequence in it must not
+/// rewrite the lines the owner reads, as it must not in `sesam unlock`.
+#[test]
+fn log_shows_no_control_characters() {
+    let sb = Sandbox::new();
+    let event = Event {
+        time: log::now(),
+        event: "request".to_string(),
+        project: Some("bleep".to_string()),
+        kind: Some("read".to_string()),
+        reference: Some("op://Private/A/token".to_string()),
+        reason: Some("run\u{1b}[2K\rfake".to_string()),
+        outcome: Some("served".to_string()),
+        ..Event::default()
+    };
+    log::append(&sb.paths(), &event);
+
+    let out = sesam(&sb, &sb.home, false, &["log"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.ends_with("\"run\u{FFFD}[2K\u{FFFD}fake\"\n"), "{text:?}");
+    assert!(!text.contains(['\u{1b}', '\r']), "{text:?}");
+}
+
 #[test]
 fn unlock_refuses_in_agent_session_and_without_a_terminal() {
     let sb = Sandbox::new();

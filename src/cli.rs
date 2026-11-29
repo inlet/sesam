@@ -322,7 +322,9 @@ fn show_log(mut parser: lexopt::Parser) -> i32 {
         if let Some(reason) = &event.reason {
             parts.push(format!("\"{reason}\""));
         }
-        println!("{}", parts.join("  "));
+        // An agent writes the reason, and more. It must not be able to
+        // rewrite the lines of the record the owner reads.
+        println!("{}", unlock::printable(&parts.join("  ")));
     }
     0
 }
