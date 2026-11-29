@@ -15,6 +15,7 @@ jobs:
   # release pull request; does nothing otherwise. No concurrency group: a
   # pending run cancelled by a newer push would skip a release.
   release:
+    if: github.repository == 'inlet/sesam' # not in forks
     runs-on: ubuntu-latest
     permissions:
       contents: write # push the tag, make the GitHub Release
@@ -35,6 +36,7 @@ jobs:
   # Opens or updates the release pull request: the next version and the
   # changelog since the last tag. One run at a time; a newer push waits.
   release-pr:
+    if: github.repository == 'inlet/sesam' # not in forks
     runs-on: ubuntu-latest
     permissions:
       contents: write # push the release branch
