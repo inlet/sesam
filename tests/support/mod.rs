@@ -146,11 +146,21 @@ pub fn run_with_stdin(mut cmd: Command, input: &[u8]) -> Output {
 /// The write end of a pipe whose reader has already gone, as in
 /// `(sleep 1; sesam status) | true`: everything written to it fails with
 /// a broken pipe. The reader is a `true` that has exited.
+///
+/// On macOS a pipe is made first and marked close-on-exec after, so a
+/// program that another test starts in between can keep its reading end.
+/// Such a pipe takes a byte, and another one is made.
 pub fn reader_gone() -> Stdio {
-    let mut reader = Command::new("true").stdin(Stdio::piped()).spawn().expect("start true");
-    let pipe = reader.stdin.take().expect("stdin of true");
-    reader.wait().expect("wait for true");
-    Stdio::from(pipe)
+    for _ in 0..100 {
+        let mut reader = Command::new("true").stdin(Stdio::piped()).spawn().expect("start true");
+        let mut pipe = reader.stdin.take().expect("stdin of true");
+        reader.wait().expect("wait for true");
+        match pipe.write(b"x") {
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => return Stdio::from(pipe),
+            _ => continue,
+        }
+    }
+    panic!("no pipe without a reader");
 }
 
 pub fn stdout(out: &Output) -> String {

@@ -232,7 +232,6 @@ pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 
 /// Write a value, or text that holds values, to a file only the owner can
 /// read.
 fn write_private_file(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut handle = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file)?;
@@ -244,7 +243,7 @@ fn write_private_file(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
 /// Write an answer to stdout and return 0, also when nobody reads any more:
 /// the call was answered. An answer that cannot be written for another
 /// reason is refused as internal, naming `what` could not be written.
-fn answer(what: &str, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> i32 {
+pub(crate) fn answer(what: &str, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> i32 {
     match output::stdout(write) {
         Ok(()) => 0,
         Err(error) => refuse(Code::Internal, None, Some(&format!("{what} could not be written: {error}"))),

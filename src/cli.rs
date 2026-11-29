@@ -76,11 +76,11 @@ fn install() -> i32 {
         path,
         home,
     };
-    crate::install::install(&opts, &mut Terminal)
+    crate::install::install(&opts, &mut Terminal::default())
 }
 
 fn uninstall() -> i32 {
-    crate::install::uninstall(&home(), &Paths::from_env(), crate::in_agent_session(), &mut Terminal)
+    crate::install::uninstall(&home(), &Paths::from_env(), crate::in_agent_session(), &mut Terminal::default())
 }
 
 /// `sesam hook session-start`: the hook's JSON on stdin, text for the
@@ -135,26 +135,33 @@ fn daemon_paths(args: &[OsString]) -> Paths {
     paths
 }
 
-/// The owner's own terminal.
-struct Terminal;
+/// The owner's own terminal. Once a line could not be written, as on a
+/// terminal that another program left non-blocking, every question is
+/// answered no: the owner may not have seen what it is about.
+#[derive(Default)]
+struct Terminal {
+    unseen: bool,
+}
 
 impl Console for Terminal {
     fn is_terminal(&self) -> bool {
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
     }
 
-    // Past its first checks, which say why on stderr, a conversation goes
-    // on only on a terminal: no reader there goes away.
     fn say(&mut self, line: &str) {
-        if line.starts_with("sesam: ") {
-            output::stderr_line(line);
+        let written = if line.starts_with("sesam: ") {
+            output::stderr(line)
         } else {
-            let _ = output::stdout(|out| writeln!(out, "{line}"));
-        }
+            output::stdout(|out| writeln!(out, "{line}"))
+        };
+        self.unseen |= written.is_err();
     }
 
     fn ask(&mut self, question: &str) -> bool {
-        let _ = output::stdout(|out| write!(out, "{question} "));
+        if self.unseen || output::stdout(|out| write!(out, "{question} ")).is_err() {
+            self.unseen = true;
+            return false;
+        }
         let mut answer = String::new();
         if std::io::stdin().read_line(&mut answer).is_err() {
             return false;
@@ -190,7 +197,7 @@ fn unlock(mut parser: lexopt::Parser) -> i32 {
         exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sesam")),
         real_op: handover::real_op(),
     };
-    unlock::run(&Paths::from_env(), &opts, &mut Terminal)
+    unlock::run(&Paths::from_env(), &opts, &mut Terminal::default())
 }
 
 fn forget(mut parser: lexopt::Parser) -> i32 {
@@ -211,14 +218,14 @@ fn forget(mut parser: lexopt::Parser) -> i32 {
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
         project,
     };
-    crate::forget::run(&Paths::from_env(), &opts, &mut Terminal)
+    crate::forget::run(&Paths::from_env(), &opts, &mut Terminal::default())
 }
 
 fn lock() -> i32 {
     // An agent would end every session's access, by mistake or because
     // something it read told it to. The owner may lock without a terminal:
     // from a script, a shortcut or when the screen locks.
-    if let Some(code) = crate::install::refuse_agent(&mut Terminal, "lock", crate::in_agent_session()) {
+    if let Some(code) = crate::install::refuse_agent(&mut Terminal::default(), "lock", crate::in_agent_session()) {
         return code;
     }
     if !client::lock(&Paths::from_env()) {
@@ -276,12 +283,15 @@ fn check() -> i32 {
                 return shim::refuse(Code::Expired, None, None);
             }
             match projects.iter().find(|loaded| loaded.id == project.id).filter(|loaded| loaded.entries > 0) {
-                Some(loaded) => print(&format!(
-                    "sesam: available until {} ({} for {})",
-                    timefmt::clock(expires_at),
-                    entries(loaded.entries),
-                    unlock::printable(&project.name)
-                )),
+                Some(loaded) => {
+                    let line = format!(
+                        "sesam: available until {} ({} for {})",
+                        timefmt::clock(expires_at),
+                        entries(loaded.entries),
+                        unlock::printable(&project.name)
+                    );
+                    shim::answer("the output", |out| writeln!(out, "{line}"))
+                }
                 None => {
                     output::stderr_line("sesam: not_approved: nothing is approved for this project yet.");
                     Code::NotApproved.exit_code()

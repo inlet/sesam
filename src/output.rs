@@ -26,5 +26,10 @@ pub fn stdout(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Resul
 /// Write one line to stderr. When stderr cannot be written either, there
 /// is nobody left to tell: the exit code still says what happened.
 pub fn stderr_line(line: &str) {
-    let _ = io::stderr().lock().write_all(format!("{line}\n").as_bytes());
+    let _ = stderr(line);
+}
+
+/// Write one line to stderr, and say whether it could be.
+pub fn stderr(line: &str) -> io::Result<()> {
+    io::stderr().lock().write_all(format!("{line}\n").as_bytes())
 }

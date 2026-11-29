@@ -7,7 +7,10 @@
 mod support;
 
 use sesam::log::{self, Event};
+use sesam::store::Store;
+use std::fs::File;
 use std::io::{ErrorKind, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::{Command, Output, Stdio};
 use support::{reader_gone, run_with_stdin, stderr, stdout, Sandbox, TOKEN_REF};
 
@@ -183,4 +186,90 @@ fn op_reports_an_answer_it_cannot_write() {
         );
         assert_eq!(out.status.code(), Some(70), "{args:?}");
     }
+}
+
+/// A terminal: the side that shows and types, and the side a program uses.
+fn terminal() -> (OwnedFd, OwnedFd) {
+    let (mut outer, mut inner) = (0, 0);
+    use std::ptr::null_mut;
+    // SAFETY: openpty fills in two new descriptors; name, settings and size may be null.
+    let made = unsafe { libc::openpty(&mut outer, &mut inner, null_mut(), null_mut(), null_mut()) };
+    assert_eq!(made, 0, "openpty: {}", std::io::Error::last_os_error());
+    for fd in [outer, inner] {
+        // SAFETY: fcntl on a descriptor of our own. Programs that other
+        // tests start must not keep it.
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
+    }
+    // SAFETY: both descriptors are new and nobody else owns them.
+    unsafe { (OwnedFd::from_raw_fd(outer), OwnedFd::from_raw_fd(inner)) }
+}
+
+/// A terminal that takes no more output: its output is stopped, as with
+/// Ctrl-S, and another program left it non-blocking, so a write fails with
+/// EAGAIN while it is still a terminal. Linux refuses every write to a
+/// stopped terminal; macOS takes writes until its queue is full.
+fn terminal_that_takes_no_output() -> (OwnedFd, OwnedFd) {
+    let (screen, program) = terminal();
+    // SAFETY: tcflow and fcntl on a descriptor of our own.
+    assert_eq!(unsafe { libc::tcflow(program.as_raw_fd(), libc::TCOOFF) }, 0);
+    assert_eq!(unsafe { libc::fcntl(program.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+    let mut writer = File::from(program.try_clone().expect("dup"));
+    for _ in 0..1_000_000 {
+        match writer.write(&[b'x'; 1024]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return (screen, program),
+            Err(error) => panic!("fill the terminal: {error}"),
+        }
+    }
+    panic!("the terminal never filled up");
+}
+
+/// A question whose lines could not all be shown is answered no, whatever
+/// the owner types: they may not have seen what it is about. Here the
+/// terminal takes no output while the owner's "y" waits on stdin.
+#[test]
+fn a_question_whose_lines_could_not_be_shown_is_answered_no() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+    let mut store = Store::load(&sb.paths()).unwrap();
+    store.remember(&sesam::project::locate(&project).unwrap());
+    store.projects.get_mut(&sb.project_id(&project)).unwrap().approved = vec![TOKEN_REF.to_string()];
+    store.save(&sb.paths()).unwrap();
+
+    let (_screen, full) = terminal_that_takes_no_output();
+    let (keyboard, owner) = terminal();
+    let mut keyboard = File::from(keyboard);
+    keyboard.write_all(b"y\n").expect("type y");
+    let out = sb
+        .sesam()
+        .current_dir(&project)
+        .arg("forget")
+        .stdin(Stdio::from(owner))
+        .stdout(Stdio::from(full))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run sesam forget");
+
+    assert_eq!(stderr(&out), "");
+    assert_eq!(out.status.code(), Some(0));
+    let approved = &Store::load(&sb.paths()).unwrap().projects[&sb.project_id(&project)].approved;
+    assert_eq!(approved, &[TOKEN_REF.to_string()]);
+    drop(keyboard);
+}
+
+/// `sesam check` speaks to agents, so it fails in their format.
+#[cfg(target_os = "linux")]
+#[test]
+fn check_reports_output_it_cannot_write_as_agents_expect() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("open /dev/full");
+    let mut cmd = sb.sesam();
+    cmd.current_dir(&project).arg("check");
+    let out = cmd.stdin(Stdio::null()).stdout(full).stderr(Stdio::piped()).output().expect("run sesam check");
+    assert_eq!(
+        stderr(&out),
+        "sesam: internal: the output could not be written: No space left on device (os error 28)\n"
+    );
+    assert_eq!(out.status.code(), Some(70));
 }
