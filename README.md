@@ -168,7 +168,9 @@ again if it does not. A reinstall keeps a hook that is already there, and then
 makes no backup.
 
 `sesam uninstall` takes the link, the hook, the skill and the program out
-again. What you approved and the log stay.
+again. What you approved and the log stay. The program goes last. When
+something else could not be removed, or `~/.claude/settings.json` cannot be
+read, the program stays, so that `sesam uninstall` can be run again.
 
 ## Tell a project what it may use
 

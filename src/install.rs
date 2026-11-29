@@ -642,7 +642,10 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
     let our_dropin = dropin_state(&places) == Link::Ours;
     let our_program = places.sesam.exists();
     let our_skill = places.skill_dir.join("SKILL.md").exists();
-    let settings = read_settings(&places).ok().filter(|(_, settings)| hook_present(settings, &command));
+    let settings = read_settings(&places);
+    // Settings that cannot be read may still hold the hook.
+    let unreadable = settings.as_ref().err().cloned();
+    let settings = settings.ok().filter(|(_, settings)| hook_present(settings, &command));
     if !our_link && !our_own_link && !our_dropin && !our_program && !our_skill && settings.is_none() {
         console.say("Nothing of sesam is installed.");
         return 0;
@@ -659,7 +662,10 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
         console.say("  remove  ~/.config/uwsm/env.d/50-sesam");
     }
     if our_program {
-        console.say("  remove  ~/.local/bin/sesam");
+        console.say(&match &unreadable {
+            None => "  remove  ~/.local/bin/sesam".to_string(),
+            Some(why) => format!("  keep    ~/.local/bin/sesam, which the hook may still run: {why}"),
+        });
     }
     if settings.is_some() {
         console.say("  remove  its SessionStart hook from ~/.claude/settings.json");
@@ -694,7 +700,16 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
         // Only when nothing else was put there.
         let _ = fs::remove_dir(&places.skill_dir);
     }
+    // The program last, and only when everything else went: the hook and the
+    // links run it, and without it `sesam uninstall` cannot be run again.
     if our_program {
+        if failed || unreadable.is_some() {
+            console.say(
+                "sesam: not everything could be removed, so ~/.local/bin/sesam stays. \
+                 Run `sesam uninstall` again to see what is left.",
+            );
+            return 70;
+        }
         failed |= fs::remove_file(&places.sesam).is_err();
     }
     if failed {
