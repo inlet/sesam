@@ -69,7 +69,7 @@ agents' `op` calls itself. No agent command ever talks to 1Password.
 ```mermaid
 flowchart LR
     own["You run op yourself"] --> sesam{"op is sesam"}
-    agent["An agent runs op read, op run, op inject"] --> sesam
+    agent["An agent runs op read, op run, op inject, op item get"] --> sesam
     sesam -->|"your own call"| real["the real op, as before"]
     sesam -.->|"agent requests"| log["the log, with the agent's reason"]
     sesam -->|"agent, anything else"| refused["fails at once, with a reason"]
