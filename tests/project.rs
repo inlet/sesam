@@ -92,10 +92,7 @@ fn manifest_states() {
     assert_eq!(manifest::read(&dir), Ok(None));
 
     fs::write(&file, r#"{"secrets": [" op://a/b/c ", "op://a/d"], "account": "x"}"#).unwrap();
-    assert_eq!(
-        manifest::read(&dir),
-        Ok(Some(Manifest { secrets: vec!["op://a/b/c".into(), "op://a/d".into()] }))
-    );
+    assert_eq!(manifest::read(&dir), Ok(Some(Manifest { secrets: vec!["op://a/b/c".into(), "op://a/d".into()] })));
 
     fs::write(&file, "{nope").unwrap();
     assert!(matches!(manifest::read(&dir), Err(ManifestError::Invalid(_))));

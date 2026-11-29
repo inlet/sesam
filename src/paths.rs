@@ -23,10 +23,7 @@ impl Paths {
             return Paths::under(Path::new(&dir));
         }
         let home = home.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-        Paths {
-            config_dir: home.join(".config/sesam"),
-            state_dir: home.join(".local/state/sesam"),
-        }
+        Paths { config_dir: home.join(".config/sesam"), state_dir: home.join(".local/state/sesam") }
     }
 
     /// Both directories below one directory: `<dir>/config` and `<dir>/state`.

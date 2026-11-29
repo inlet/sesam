@@ -45,10 +45,7 @@ pub struct Proc {
 
 /// Seconds since the Unix epoch, now.
 pub fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
 }
 
 /// Append one event and say whether it was written. Logging must never
@@ -205,8 +202,7 @@ pub fn select<'a>(events: &'a [Event], filter: &Filter) -> Vec<&'a Event> {
         })
         .filter(|event| filter.since.is_none_or(|since| event.time >= since))
         .filter(|event| {
-            !filter.refused_only
-                || (event.event == "request" && event.outcome.as_deref() != Some("served"))
+            !filter.refused_only || (event.event == "request" && event.outcome.as_deref() != Some("served"))
         })
         .collect()
 }
@@ -420,9 +416,6 @@ mod tests {
         assert_eq!(times(Filter { project: Some("bleep".into()), ..Filter::default() }), [100, 200]);
         assert_eq!(times(Filter { since: Some(200), ..Filter::default() }), [200, 300, 400]);
         assert_eq!(times(Filter { refused_only: true, ..Filter::default() }), [200, 300]);
-        assert_eq!(
-            times(Filter { project: Some("bleep".into()), since: Some(150), refused_only: true }),
-            [200]
-        );
+        assert_eq!(times(Filter { project: Some("bleep".into()), since: Some(150), refused_only: true }), [200]);
     }
 }

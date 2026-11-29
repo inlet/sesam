@@ -53,7 +53,8 @@ fn check_exit_codes_follow_the_state() {
     let available = sesam(&sb, &project, true, &["check"]);
     assert_eq!(available.status.code(), Some(0), "stderr: {}", stderr(&available));
     let line = stdout(&available);
-    let time = line.strip_prefix("sesam: available until ").and_then(|rest| rest.strip_suffix(" (4 entries for bleep)\n"));
+    let time =
+        line.strip_prefix("sesam: available until ").and_then(|rest| rest.strip_suffix(" (4 entries for bleep)\n"));
     assert!(time.is_some_and(is_clock), "{line:?}");
 
     // Expired.
@@ -154,10 +155,7 @@ fn background_process_without_confirmation(sb: &Sandbox, how: NoConfirmation) {
                 NoConfirmation::HangUp => {}
                 NoConfirmation::Silence => held.push(stream),
                 NoConfirmation::Refusal => {
-                    let refusal = Response::Refused {
-                        code: Code::Internal,
-                        reference: None,
-                    };
+                    let refusal = Response::Refused { code: Code::Internal, reference: None };
                     let mut reply = serde_json::to_vec(&refusal).unwrap();
                     reply.push(b'\n');
                     let _ = stream.write_all(&reply);
@@ -174,11 +172,7 @@ const NOT_CONFIRMED: &str = "sesam: the background process did not confirm the l
 fn a_lock_that_is_not_confirmed_is_reported() {
     let sb = Sandbox::new();
 
-    for how in [
-        NoConfirmation::HangUp,
-        NoConfirmation::Silence,
-        NoConfirmation::Refusal,
-    ] {
+    for how in [NoConfirmation::HangUp, NoConfirmation::Silence, NoConfirmation::Refusal] {
         background_process_without_confirmation(&sb, how);
         let out = sesam(&sb, &sb.home, false, &["lock"]);
         assert_eq!(out.status.code(), Some(70), "{how:?}");
@@ -322,13 +316,8 @@ fn unlock_through_the_binary_in_a_terminal() {
     #[cfg(target_os = "macos")]
     cmd.args(["-q", "/dev/null"]).arg(sb.bin.join("sesam")).args(["unlock", "--for", "1h"]);
     #[cfg(target_os = "linux")]
-    cmd.args(["-q", "-e", "-c"])
-        .arg(format!("{} unlock --for 1h", sb.bin.join("sesam").display()))
-        .arg("/dev/null");
-    cmd.current_dir(&project)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(["-q", "-e", "-c"]).arg(format!("{} unlock --for 1h", sb.bin.join("sesam").display())).arg("/dev/null");
+    cmd.current_dir(&project).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().expect("run script");
 
     // Collect what appears on the terminal while the command runs.

@@ -14,6 +14,7 @@ pub enum Request {
     Resolve { project: String, refs: Vec<String> },
     /// Id and vault of an approved item.
     Item { project: String, item: String, vault: Option<String> },
+    /// When the unlock ends and how many entries each project holds.
     Status,
     /// Wipe everything and stop.
     Lock,

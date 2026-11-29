@@ -38,11 +38,8 @@ fn env_file_references_reach_the_command() {
          export USER_NAME=\"op://Private/App Store Connect/username\"\n",
     );
 
-    let out = output(op_run(
-        &sb,
-        &project,
-        &["--env-file=.env", "--no-masking", "--", "sh", "-c", "printf '%s|%s|%s' \"$TOKEN\" \"$PLAIN\" \"$USER_NAME\""],
-    ));
+    let script = "printf '%s|%s|%s' \"$TOKEN\" \"$PLAIN\" \"$USER_NAME\"";
+    let out = output(op_run(&sb, &project, &["--env-file=.env", "--no-masking", "--", "sh", "-c", script]));
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "tok-123|hello|patrick");
 }
@@ -56,14 +53,9 @@ fn env_file_wins_over_the_existing_environment() {
     write_env(&project, "PLAIN=from-file\nOTHER=from-file\nTOKEN=op://Private/Cloudflare API/token\n");
     fs::write(project.join(".env.local"), "OTHER=from-local\n").unwrap();
 
-    let mut cmd = op_run(
-        &sb,
-        &project,
-        &[
-            "--env-file", ".env", "--env-file=.env.local", "--no-masking", "--", "sh", "-c",
-            "printf '%s|%s|%s|%s|%s' \"$PLAIN\" \"$OTHER\" \"$TOKEN\" \"$DIRECT\" \"$UNTOUCHED\"",
-        ],
-    );
+    let script = "printf '%s|%s|%s|%s|%s' \"$PLAIN\" \"$OTHER\" \"$TOKEN\" \"$DIRECT\" \"$UNTOUCHED\"";
+    let args = ["--env-file", ".env", "--env-file=.env.local", "--no-masking", "--", "sh", "-c", script];
+    let mut cmd = op_run(&sb, &project, &args);
     // A stale plain value in the session must not hide the file's reference,
     // and a reference that is only in the environment is resolved as well.
     cmd.env("PLAIN", "from-env").env("TOKEN", "stale").env("DIRECT", TOKEN_REF).env("UNTOUCHED", "kept");
@@ -205,11 +197,8 @@ fn large_fast_output_is_complete_and_exit_status_kept() {
     let project = sb.loaded_project("bleep");
     write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
 
-    let out = output(op_run(
-        &sb,
-        &project,
-        &["--env-file=.env", "--", "sh", "-c", "head -c 5000000 /dev/zero | tr '\\0' 'a'; printf '%s' \"$TOKEN\"; exit 3"],
-    ));
+    let script = "head -c 5000000 /dev/zero | tr '\\0' 'a'; printf '%s' \"$TOKEN\"; exit 3";
+    let out = output(op_run(&sb, &project, &["--env-file=.env", "--", "sh", "-c", script]));
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(out.stdout.len(), 5_000_000 + CONCEALED.len());
     assert!(out.stdout[..5_000_000].iter().all(|byte| *byte == b'a'));
@@ -222,7 +211,8 @@ fn child_keeps_running_after_lock() {
     let project = sb.loaded_project("bleep");
     write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
 
-    let mut cmd = op_run(&sb, &project, &["--env-file=.env", "--", "sh", "-c", "read line; printf 'still have %s' \"$TOKEN\""]);
+    let mut cmd =
+        op_run(&sb, &project, &["--env-file=.env", "--", "sh", "-c", "read line; printf 'still have %s' \"$TOKEN\""]);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().unwrap();
     std::thread::sleep(Duration::from_millis(400));

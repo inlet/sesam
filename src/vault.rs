@@ -131,10 +131,7 @@ impl Item {
             .filter(|field| field.id == name || same_name(&field.label, name))
             .filter(|field| in_section(&field.section_id, &field.section_label))
             .collect();
-        let field = fields
-            .iter()
-            .find(|field| unsectioned(&field.section_id, &field.section_label))
-            .or(fields.first());
+        let field = fields.iter().find(|field| unsectioned(&field.section_id, &field.section_label)).or(fields.first());
         if let Some(field) = field {
             return Some(&field.value);
         }
@@ -287,10 +284,7 @@ mod tests {
 
     #[test]
     fn whole_item_serves_attached_files_by_name() {
-        assert_eq!(
-            look("op://vlt1/itm2/AuthKey_ABC.p8"),
-            Ok("-----BEGIN PRIVATE KEY-----\nabc\n".to_string())
-        );
+        assert_eq!(look("op://vlt1/itm2/AuthKey_ABC.p8"), Ok("-----BEGIN PRIVATE KEY-----\nabc\n".to_string()));
     }
 
     #[test]

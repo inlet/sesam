@@ -41,9 +41,7 @@ pub fn locate(cwd: &Path) -> Option<Project> {
 /// a linked worktree. Outside git, the directory that holds the manifest.
 pub fn checkout_top(cwd: &Path) -> Option<PathBuf> {
     let cwd = cwd.canonicalize().ok()?;
-    cwd.ancestors()
-        .find(|dir| dir.join(".git").exists() || manifest::file_in(dir).is_some())
-        .map(Path::to_path_buf)
+    cwd.ancestors().find(|dir| dir.join(".git").exists() || manifest::file_in(dir).is_some()).map(Path::to_path_buf)
 }
 
 fn name_of(root: &Path) -> String {

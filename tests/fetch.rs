@@ -82,7 +82,9 @@ fn field_entry_becomes_an_exact_value() {
     let sb = Sandbox::new();
     item(&sb, &["Cloudflare API"], CLOUDFLARE);
 
-    let fetched = fetch(&op(&sb), &[wanted("p1", &["op://Private/Cloudflare API/token", "op://Private/Cloudflare API/Zone/id"])]).unwrap();
+    let fetched =
+        fetch(&op(&sb), &[wanted("p1", &["op://Private/Cloudflare API/token", "op://Private/Cloudflare API/Zone/id"])])
+            .unwrap();
 
     assert_eq!(fetched.problems, []);
     assert_eq!(fetched.projects["p1"].name, "name-of-p1");
@@ -156,7 +158,10 @@ fn a_missing_item_is_a_problem_and_the_rest_is_loaded() {
 
     let fetched = fetch(
         &op(&sb),
-        &[wanted("p1", &["op://Private/Renamed/token", "op://Private/Cloudflare API/token", "op://Private/Cloudflare API/nope"])],
+        &[wanted(
+            "p1",
+            &["op://Private/Renamed/token", "op://Private/Cloudflare API/token", "op://Private/Cloudflare API/nope"],
+        )],
     )
     .unwrap();
 
@@ -177,7 +182,10 @@ fn query_entry_is_read_as_written() {
 
     assert!(sb.stub_calls().contains(&format!("read --no-newline {entry}")));
     assert_eq!(value(&fetched, "p1", entry), Some(b"OPENSSH FORM\n".to_vec()));
-    assert_eq!(value(&fetched, "p1", "op://vlt1/itm3/private key?ssh-format=openssh"), Some(b"OPENSSH FORM\n".to_vec()));
+    assert_eq!(
+        value(&fetched, "p1", "op://vlt1/itm3/private key?ssh-format=openssh"),
+        Some(b"OPENSSH FORM\n".to_vec())
+    );
     // The plain field was not asked for.
     assert_eq!(value(&fetched, "p1", "op://Private/Deploy key/private key"), None);
 }
@@ -189,7 +197,10 @@ fn same_item_in_two_projects_lands_in_both() {
 
     let fetched = fetch(
         &op(&sb),
-        &[wanted("p1", &["op://Private/Cloudflare API/token"]), wanted("p2", &["op://vlt1/itm1/token", "op://vlt1/itm1"])],
+        &[
+            wanted("p1", &["op://Private/Cloudflare API/token"]),
+            wanted("p2", &["op://vlt1/itm1/token", "op://vlt1/itm1"]),
+        ],
     )
     .unwrap();
 

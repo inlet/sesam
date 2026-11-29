@@ -111,9 +111,10 @@ pub fn hook_command(home: &Path) -> String {
 }
 
 fn runs(entry: &Value, command: &str) -> bool {
-    entry.get("hooks").and_then(Value::as_array).is_some_and(|hooks| {
-        hooks.iter().any(|hook| hook.get("command").and_then(Value::as_str) == Some(command))
-    })
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hooks| hooks.iter().any(|hook| hook.get("command").and_then(Value::as_str) == Some(command)))
 }
 
 fn hook_present(settings: &Value, command: &str) -> bool {
@@ -534,11 +535,8 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         if let Err(error) = written {
             // It was not there before, so a half-written one goes too.
             let _ = fs::remove_file(&places.dropin);
-            let removed = made.take_out();
-            console.say(&format!(
-                "sesam: ~/.config/uwsm/env.d/50-sesam could not be written: {error}.{}",
-                taken_out(&removed)
-            ));
+            let removed = taken_out(&made.take_out());
+            console.say(&format!("sesam: ~/.config/uwsm/env.d/50-sesam could not be written: {error}.{removed}"));
             return 70;
         }
         made.dropin = Some(places.dropin.clone());
@@ -552,11 +550,8 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
             write_settings(&places, &settings)
         })();
         if let Err(error) = written {
-            let removed = made.take_out();
-            console.say(&format!(
-                "sesam: ~/.claude/settings.json could not be written: {error}.{}",
-                taken_out(&removed)
-            ));
+            let removed = taken_out(&made.take_out());
+            console.say(&format!("sesam: ~/.claude/settings.json could not be written: {error}.{removed}"));
             return 70;
         }
     }

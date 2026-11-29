@@ -126,10 +126,7 @@ fn second_load_replaces_values_and_restarts_the_clock() {
         sb.request(&resolve("p1", &[TOKEN_REF])),
         Ok(Response::Refused { code: Code::NotApproved, reference: Some(TOKEN_REF.to_string()) })
     );
-    assert_eq!(
-        sb.request(&resolve("p2", &[TOKEN_REF])),
-        Ok(Response::Values { values: vec![secret(TOKEN_VALUE)] })
-    );
+    assert_eq!(sb.request(&resolve("p2", &[TOKEN_REF])), Ok(Response::Values { values: vec![secret(TOKEN_VALUE)] }));
 }
 
 #[test]
@@ -283,10 +280,7 @@ fn no_warning_when_nothing_was_served() {
 
     sb.load(Duration::from_secs(20), fixture("p1"));
     // A refused request is not use.
-    assert!(matches!(
-        sb.request(&resolve("p1", &["op://Private/Cloudflare API/other"])),
-        Ok(Response::Refused { .. })
-    ));
+    assert!(matches!(sb.request(&resolve("p1", &["op://Private/Cloudflare API/other"])), Ok(Response::Refused { .. })));
     assert!(matches!(sb.request(&Request::Status), Ok(Response::Status { .. })));
     sleep(Duration::from_millis(1500));
 

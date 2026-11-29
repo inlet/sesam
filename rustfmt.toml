@@ -1,0 +1,4 @@
+# The code was written to about 120 columns before rustfmt was set up:
+# these two settings change the least of it. CI checks with Rust 1.84.
+max_width = 120
+use_small_heuristics = "Max"

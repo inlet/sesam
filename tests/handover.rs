@@ -10,10 +10,7 @@ use support::{run_with_stdin, stderr, stdout, Sandbox};
 fn outside_claude_code_runs_the_real_op_with_same_args_stdin_env_and_status() {
     let sb = Sandbox::new();
     let mut cmd = sb.op();
-    cmd.args(["read", "op://a/b/c"])
-        .env("FAKE_OP_ECHO", "1")
-        .env("HANDOVER_PROBE", "x")
-        .env("FAKE_OP_EXIT", "3");
+    cmd.args(["read", "op://a/b/c"]).env("FAKE_OP_ECHO", "1").env("HANDOVER_PROBE", "x").env("FAKE_OP_EXIT", "3");
     let out = run_with_stdin(cmd, b"hello");
 
     assert_eq!(stdout(&out), "args=read op://a/b/c\nvar=x\nhello");
@@ -58,9 +55,7 @@ fn path_search_skips_itself() {
 fn no_real_op_exits_127() {
     let sb = Sandbox::new();
     let mut cmd = sb.op();
-    cmd.arg("vault")
-        .env_remove("SESAM_REAL_OP")
-        .env("PATH", sb.bin.display().to_string());
+    cmd.arg("vault").env_remove("SESAM_REAL_OP").env("PATH", sb.bin.display().to_string());
     let out = run_with_stdin(cmd, b"");
 
     assert_eq!(out.status.code(), Some(127));
