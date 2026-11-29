@@ -231,9 +231,11 @@ fn status() -> i32 {
     match client::ask(&Paths::from_env(), &Request::Status) {
         Reply::Answer(Response::Status { expires_at, projects, .. }) if expires_at > log::now() => {
             println!("Unlocked until {}", timefmt::clock(expires_at));
-            let width = projects.iter().map(|project| project.name.chars().count()).max().unwrap_or(0) + 2;
-            for project in projects {
-                println!("  {:<width$}{}", project.name, entries(project.entries));
+            // A name is a directory's name, which an agent can choose.
+            let names: Vec<String> = projects.iter().map(|project| unlock::printable(&project.name)).collect();
+            let width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0) + 2;
+            for (name, project) in names.iter().zip(&projects) {
+                println!("  {name:<width$}{}", entries(project.entries));
             }
         }
         Reply::Answer(Response::Status { .. }) | Reply::NothingRuns => println!("Locked."),
@@ -270,7 +272,7 @@ fn check() -> i32 {
                         "sesam: available until {} ({} for {})",
                         timefmt::clock(expires_at),
                         entries(loaded.entries),
-                        project.name
+                        unlock::printable(&project.name)
                     );
                     0
                 }
