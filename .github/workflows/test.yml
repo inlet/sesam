@@ -1,7 +1,10 @@
 name: test
 
-# Only pushes to main: macOS minutes count tenfold on a private repository.
+# On every pull request, so a change is checked before it is merged, and
+# again on main after the merge. The repository is public, so the runs,
+# macOS included, cost no Actions minutes.
 on:
+  pull_request:
   push:
     branches: [main]
 
