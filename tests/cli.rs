@@ -246,6 +246,9 @@ fn log_filters_refusals() {
 /// `--verbose` adds, under each event, what it holds of the agent, its
 /// session, the directory and the processes, also with the filters.
 #[test]
+// The first event names every field there is now; `..Event::default()`
+// keeps it compiling when `Event` gets one more.
+#[allow(clippy::needless_update)]
 fn log_verbose_shows_who_asked_from_where() {
     let sb = Sandbox::new();
     let now = log::now();
@@ -266,6 +269,7 @@ fn log_verbose_shows_who_asked_from_where() {
             reason: Some("run the tests".to_string()),
             outcome: Some("served".to_string()),
             processes: vec![proc(81234, "/bin/zsh"), proc(900, "/Applications/Ghostty.app/Contents/MacOS/ghostty")],
+            ..Event::default()
         },
     );
     // No session, an executable that was not found, and a directory an
