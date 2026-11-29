@@ -57,7 +57,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         Some("check") => check(),
         Some("log") => show_log(parser),
         Some("install") => install(),
-        Some("uninstall") => crate::install::uninstall(&home(), crate::in_agent_session(), &mut Terminal),
+        Some("uninstall") => uninstall(),
         // Not for people: Claude Code runs this when a session starts.
         Some("hook") => hook(parser),
         other => usage_error(other),
@@ -82,6 +82,10 @@ fn install() -> i32 {
         home,
     };
     crate::install::install(&opts, &mut Terminal)
+}
+
+fn uninstall() -> i32 {
+    crate::install::uninstall(&home(), &Paths::from_env(), crate::in_agent_session(), &mut Terminal)
 }
 
 /// `sesam hook session-start`: the hook's JSON on stdin, text for the
