@@ -8,7 +8,7 @@ use sesam::store::Store;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use support::{fixture, write_manifest, Sandbox, ScriptedConsole, APP_STORE_ENTRY, HOUR, TOKEN_REF};
+use support::{fixture, write_manifest, NoConfirmation, Sandbox, ScriptedConsole, APP_STORE_ENTRY, HOUR, TOKEN_REF};
 
 fn opts(cwd: &Path, project: Option<&str>) -> sesam::forget::ForgetOpts {
     sesam::forget::ForgetOpts { in_agent_session: false, cwd: cwd.to_path_buf(), project: project.map(str::to_string) }
@@ -202,6 +202,34 @@ fn a_background_process_that_does_not_let_go_is_reported() {
         "sesam: the background process did not let go of bleep's values. Nothing was changed; `sesam lock` wipes everything."
     );
     assert_eq!(approved(&sb, &root), [TOKEN_REF]);
+}
+
+#[test]
+fn a_background_process_that_does_not_answer_is_reported() {
+    let sb = Sandbox::new();
+    let root = sb.git_project("bleep");
+    approve(&sb, &root, &[TOKEN_REF]);
+
+    // It may still hold the values, and serve them once it answers again.
+    for how in NoConfirmation::ALL {
+        sb.background_process_without_confirmation(how);
+        let (code, console) = forget(&sb, &root, None, &[true]);
+        assert_eq!(code, 70, "{how:?}");
+        assert_eq!(
+            console.lines.last().unwrap(),
+            "sesam: the background process did not let go of bleep's values. Nothing was changed; `sesam lock` wipes everything.",
+            "{how:?}"
+        );
+        assert_eq!(approved(&sb, &root), [TOKEN_REF], "{how:?}");
+    }
+
+    // A socket that nobody listens on any more, as a crash leaves it:
+    // nothing is held, so the approvals go.
+    sb.stale_socket();
+    let (code, console) = forget(&sb, &root, None, &[true]);
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(console.lines.last().unwrap(), "Forgotten.");
+    assert!(approved(&sb, &root).is_empty());
 }
 
 #[test]
