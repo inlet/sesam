@@ -6,12 +6,17 @@ mod support;
 use sesam::install::{
     add_hook, hook_command, install, remove_hook, uninstall, uwsm_runs_the_session, InstallOpts, UWSM_DROPIN,
 };
+use sesam::paths::Paths;
+use sesam::protocol::{Code, Request};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use support::{run_with_stdin, stderr, stdout, Sandbox, ScriptedConsole, SESAM_BIN};
+use std::time::{Duration, Instant};
+use support::{fixture, run_with_stdin, stderr, stdout, Sandbox, ScriptedConsole, HOUR, SESAM_BIN};
 
 const SETTINGS: &str = r#"{
   "model": "fable",
@@ -294,7 +299,7 @@ fn refuses_in_agent_session_and_without_a_terminal() {
     assert_eq!(console.lines, ["sesam: install needs an interactive terminal."]);
 
     let mut console = ScriptedConsole::answering(&[]);
-    assert_eq!(uninstall(&sb.home, true, &mut console), 64);
+    assert_eq!(uninstall(&sb.home, &sb.paths(), true, &mut console), 64);
     assert!(nothing_installed(&sb));
 
     // The binary fills those in from its own environment.
@@ -356,7 +361,7 @@ fn uninstall_removes_only_what_install_added() {
     fs::write(sb.sesam_home.join("config/projects.json"), "{}").unwrap();
 
     let mut console = ScriptedConsole::answering(&[true]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
 
     assert!(nothing_installed(&sb));
     let original: Value = serde_json::from_str(SETTINGS).unwrap();
@@ -367,7 +372,7 @@ fn uninstall_removes_only_what_install_added() {
     let bin = sb.home.join(".local/bin");
     fs::write(bin.join("op"), "not sesam").unwrap();
     let mut console = ScriptedConsole::answering(&[true]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0);
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0);
     assert_eq!(fs::read_to_string(bin.join("op")).unwrap(), "not sesam");
 
     // Answering no leaves an installation alone.
@@ -375,7 +380,7 @@ fn uninstall_removes_only_what_install_added() {
     let mut console = ScriptedConsole::answering(&[true]);
     assert_eq!(install(&opts(&sb), &mut console), 0);
     let mut console = ScriptedConsole::answering(&[false]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0);
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0);
     assert!(bin.join("sesam").exists());
 }
 
@@ -423,7 +428,7 @@ fn install_gives_other_agents_a_skill_and_uninstall_takes_it_away() {
     assert!(description.is_some_and(|text| text.len() > 20), "{text}");
 
     let mut console = ScriptedConsole::answering(&[true]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
     assert!(!skill_dir(&sb).exists());
     assert!(someone_elses.exists());
 }
@@ -477,7 +482,7 @@ fn install_and_uninstall_keep_a_linked_settings_file_linked() {
     assert_eq!(fs::read_to_string(sb.home.join(".claude/settings.json.sesam-backup")).unwrap(), SETTINGS);
 
     let mut console = ScriptedConsole::answering(&[true]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
 
     assert_eq!(fs::read_link(settings_file(&sb)).unwrap(), PathBuf::from(DOTFILES_LINK));
     let unhooked: Value = serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
@@ -786,7 +791,7 @@ fn uninstall_keeps_the_program_while_the_hook_cannot_be_removed() {
     settings_read_only(&sb, true);
     let mut console = ScriptedConsole::answering(&[true]);
 
-    let code = uninstall(&sb.home, false, &mut console);
+    let code = uninstall(&sb.home, &sb.paths(), false, &mut console);
 
     settings_read_only(&sb, false);
     assert_eq!(code, 70, "{}", console.text());
@@ -803,7 +808,7 @@ fn uninstall_keeps_the_program_while_the_hook_cannot_be_removed() {
 
     // Once the settings can be written, uninstall finishes the job.
     let mut console = ScriptedConsole::answering(&[true]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
     assert!(nothing_installed(&sb));
     let original: Value = serde_json::from_str(SETTINGS).unwrap();
     assert_eq!(settings(&sb), original);
@@ -820,7 +825,7 @@ fn uninstall_keeps_the_program_while_the_settings_cannot_be_read() {
     write_settings(&sb, &installed.replacen('{', "{\n  // my own note", 1));
     let mut console = ScriptedConsole::answering(&[true]);
 
-    let code = uninstall(&sb.home, false, &mut console);
+    let code = uninstall(&sb.home, &sb.paths(), false, &mut console);
 
     assert_eq!(code, 70, "{}", console.text());
     assert!(sb.home.join(".local/bin/sesam").exists(), "the program the hook may run was removed");
@@ -837,9 +842,154 @@ fn uninstall_keeps_the_program_while_the_settings_cannot_be_read() {
     // Once the settings are mended, uninstall finishes the job.
     write_settings(&sb, &installed);
     let mut console = ScriptedConsole::answering(&[true]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
     assert!(nothing_installed(&sb));
     assert_eq!(settings(&sb), json!({}));
+}
+
+/// What uninstall shows, before it asks, when a background process may run.
+const LOCK_LINE: &str = "  lock    what is unlocked, as `sesam lock` does";
+
+/// What uninstall says when the background process does not confirm the lock.
+const NOT_CONFIRMED: &str = "sesam: the background process did not confirm the lock. \
+     It may hold values until the unlock ends; run `sesam lock`, or end the `sesam daemon` process.";
+
+#[test]
+fn uninstall_locks_what_is_unlocked() {
+    // A background process that kept running would hold the values and
+    // answer on its socket until the unlock ends, with sesam gone.
+    let sb = Sandbox::new();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+    sb.load(HOUR, fixture("p1"));
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
+
+    // The owner is told before being asked.
+    let lock = console.lines.iter().position(|line| line == LOCK_LINE);
+    let ask = console.lines.iter().position(|line| line == "Proceed? [y/n]");
+    assert!(lock.is_some() && lock < ask, "{}", console.text());
+    // Once the values are wiped, the background process stops.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while sb.paths().socket().exists() {
+        assert!(Instant::now() < deadline, "the background process still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(sb.request(&Request::Status), Err(Code::Locked));
+    assert!(nothing_installed(&sb));
+}
+
+/// A background process on the sandbox's socket that takes each request and
+/// hangs up without confirming it.
+fn background_process_that_does_not_confirm(sb: &Sandbox) {
+    fs::create_dir_all(&sb.paths().state_dir).unwrap();
+    let listener = UnixListener::bind(sb.paths().socket()).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = BufReader::new(&stream).read_line(&mut String::new());
+        }
+    });
+}
+
+#[test]
+fn uninstall_keeps_the_program_while_the_lock_is_not_confirmed() {
+    // The values may still be held, and `sesam lock` is how they go.
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+    background_process_that_does_not_confirm(&sb);
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = uninstall(&sb.home, &sb.paths(), false, &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert!(console.lines.iter().any(|line| line == LOCK_LINE), "{}", console.text());
+    assert!(sb.home.join(".local/bin/sesam").exists(), "the program `sesam lock` needs was removed");
+    assert_eq!(
+        console.lines[console.lines.len() - 2..],
+        [
+            NOT_CONFIRMED,
+            "sesam: ~/.local/bin/sesam stays, so that `sesam lock` can be run. \
+             Once it is locked, run `sesam uninstall` again.",
+        ]
+    );
+    // Everything else went: `op` is the real one again.
+    assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
+    assert!(!skill_dir(&sb).exists(), "the skill was left behind");
+    let original: Value = serde_json::from_str(SETTINGS).unwrap();
+    assert_eq!(settings(&sb), original);
+
+    // Once nothing runs any more, uninstall finishes the job.
+    fs::remove_file(sb.paths().socket()).unwrap();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
+    assert!(!console.lines.iter().any(|line| line == LOCK_LINE), "{}", console.text());
+    assert!(nothing_installed(&sb));
+}
+
+#[test]
+fn an_unconfirmed_lock_and_a_hook_that_cannot_be_removed_are_both_reported() {
+    if running_as_root() {
+        return;
+    }
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+    background_process_that_does_not_confirm(&sb);
+    settings_read_only(&sb, true);
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = uninstall(&sb.home, &sb.paths(), false, &mut console);
+
+    settings_read_only(&sb, false);
+    fs::remove_file(sb.paths().socket()).unwrap();
+    assert_eq!(code, 70, "{}", console.text());
+    assert!(sb.home.join(".local/bin/sesam").exists(), "the program the hook runs was removed");
+    assert_eq!(
+        console.lines[console.lines.len() - 2..],
+        [
+            NOT_CONFIRMED,
+            "sesam: not everything could be removed, so ~/.local/bin/sesam stays. \
+             Run `sesam uninstall` again to see what is left.",
+        ]
+    );
+}
+
+#[test]
+fn an_unconfirmed_lock_is_reported_when_the_program_is_already_gone() {
+    let sb = Sandbox::new();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+    fs::remove_file(sb.home.join(".local/bin/sesam")).unwrap();
+    background_process_that_does_not_confirm(&sb);
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = uninstall(&sb.home, &sb.paths(), false, &mut console);
+
+    fs::remove_file(sb.paths().socket()).unwrap();
+    assert_eq!(code, 70, "{}", console.text());
+    assert_eq!(console.lines.last().unwrap(), NOT_CONFIRMED);
+    assert!(nothing_installed(&sb));
+}
+
+#[test]
+fn uninstall_finishes_where_no_socket_can_be() {
+    // A state directory so deep that a socket path in it is too long: no
+    // background process can listen there, so nothing is held, although the
+    // connect fails for another reason than a missing socket.
+    let sb = Sandbox::new();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+    let deep = Paths::under(&sb.sesam_home.join("d".repeat(100)));
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    assert_eq!(uninstall(&sb.home, &deep, false, &mut console), 0, "{}", console.text());
+
+    assert!(!console.lines.iter().any(|line| line == LOCK_LINE), "{}", console.text());
+    assert!(nothing_installed(&sb));
 }
 
 #[test]
@@ -852,7 +1002,7 @@ fn uninstall_on_omarchy_removes_link_dropin_and_directory() {
     assert_eq!(install(&omarchy_opts(&sb), &mut console), 0, "{}", console.text());
 
     let mut console = ScriptedConsole::answering(&[true]);
-    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert_eq!(uninstall(&sb.home, &sb.paths(), false, &mut console), 0, "{}", console.text());
 
     let text = console.text();
     assert!(text.contains("\n  remove  ~/.local/share/sesam/bin/op (the link to sesam)\n"), "{text}");

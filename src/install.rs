@@ -6,6 +6,7 @@
 //! real `op` on `PATH`. Omarchy puts `~/.local/bin` last on purpose, so there
 //! sesam's `op` gets a directory of its own, which a uwsm drop-in puts first.
 
+use crate::paths::Paths;
 use crate::unlock::Console;
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
@@ -639,7 +640,7 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
     0
 }
 
-pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console) -> i32 {
+pub fn uninstall(home: &Path, paths: &Paths, in_agent_session: bool, console: &mut dyn Console) -> i32 {
     if let Some(code) = refuse_who(console, "uninstall", in_agent_session) {
         return code;
     }
@@ -655,12 +656,18 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
     // Settings that cannot be read may still hold the hook.
     let unreadable = settings.as_ref().err().cloned();
     let settings = settings.ok().filter(|(_, settings)| hook_present(settings, &command));
+    // Unless its socket is known to be gone, a background process may hold
+    // values, and would go on holding them until the unlock ends.
+    let may_run = !matches!(paths.socket().try_exists(), Ok(false));
     if !our_link && !our_own_link && !our_dropin && !our_program && !our_skill && settings.is_none() {
         console.say("Nothing of sesam is installed.");
         return 0;
     }
 
     console.say("sesam will:");
+    if may_run {
+        console.say("  lock    what is unlocked, as `sesam lock` does");
+    }
     if our_link {
         console.say("  remove  ~/.local/bin/op (the link to sesam)");
     }
@@ -688,7 +695,11 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
         return 0;
     }
 
-    // The links first: from that moment `op` is the real one again.
+    // The lock first, before anything goes. Where no socket is, no background
+    // process can be reached and `sesam lock` could do no more, also when the
+    // connect failed for another reason, such as a path too long for a socket.
+    let locked = crate::client::lock(paths) || matches!(paths.socket().try_exists(), Ok(false));
+    // Then the links: from that moment `op` is the real one again.
     let mut failed = false;
     if our_link {
         failed |= fs::remove_file(&places.op).is_err();
@@ -709,8 +720,15 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
         // Only when nothing else was put there.
         let _ = fs::remove_dir(&places.skill_dir);
     }
+    if !locked {
+        console.say(
+            "sesam: the background process did not confirm the lock. \
+             It may hold values until the unlock ends; run `sesam lock`, or end the `sesam daemon` process.",
+        );
+    }
     // The program last, and only when everything else went: the hook and the
-    // links run it, and without it `sesam uninstall` cannot be run again.
+    // links run it, without it `sesam uninstall` cannot be run again, and
+    // `sesam lock` needs it while values may still be held.
     if our_program {
         if failed || unreadable.is_some() {
             console.say(
@@ -719,10 +737,19 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
             );
             return 70;
         }
+        if !locked {
+            console.say(
+                "sesam: ~/.local/bin/sesam stays, so that `sesam lock` can be run. \
+                 Once it is locked, run `sesam uninstall` again.",
+            );
+            return 70;
+        }
         failed |= fs::remove_file(&places.sesam).is_err();
     }
     if failed {
         console.say("sesam: not everything could be removed.");
+    }
+    if failed || !locked {
         return 70;
     }
     console.say("Uninstalled.");
