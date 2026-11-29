@@ -108,12 +108,17 @@ impl Context {
         false
     }
 
-    /// Write one request to the log. Never a value.
-    pub fn record(&self, kind: &str, reference: &str, outcome: &str) {
+    /// Write one request to the log, naming the references it asked for.
+    /// Never a value.
+    pub fn record(&self, kind: &str, refs: &[String], outcome: &str) {
         let reason = match (&self.reason, self.origin) {
             (Some(reason), _) => Some(reason.clone()),
             (None, Origin::Claude) => Some(STARTED_BY_CLAUDE.to_string()),
             (None, Origin::Shell) => None,
+        };
+        let (reference, references) = match refs {
+            [one] => (Some(one.clone()), Vec::new()),
+            several => (None, several.to_vec()),
         };
         let event = Event {
             time: log::now(),
@@ -123,7 +128,8 @@ impl Context {
             session: self.session.clone(),
             agent: self.agent.map(|agent| agent.name().to_string()),
             kind: Some(kind.to_string()),
-            reference: Some(reference.to_string()),
+            reference,
+            references,
             reason,
             outcome: Some(outcome.to_string()),
             processes: log::ancestry(8),
@@ -131,19 +137,36 @@ impl Context {
         // In a sandbox that keeps this command out of sesam's folder, the
         // background process writes the line instead.
         if !log::append(&self.paths, &event) {
-            let _ = client::request(&self.paths, &Request::Record { event });
+            record_through_background_process(&self.paths, event);
         }
     }
 }
 
+/// Hand a request event to the background process to write. One that
+/// names several references goes as `RecordCall`. A background process of
+/// an earlier build, which runs until its unlock ends, hangs up on that;
+/// it then gets one `Record` per reference, the lines it writes in full.
+fn record_through_background_process(paths: &Paths, event: Event) {
+    if event.references.is_empty() {
+        let _ = client::request(paths, &Request::Record { event });
+        return;
+    }
+    if client::request(paths, &Request::RecordCall { event: event.clone() }) == Ok(Response::Ok) {
+        return;
+    }
+    for reference in &event.references {
+        let one = Event { reference: Some(reference.clone()), references: Vec::new(), ..event.clone() };
+        let _ = client::request(paths, &Request::Record { event: one });
+    }
+}
+
 /// The values for these references, all or nothing. On refusal: the code
-/// and, when one reference caused it, that reference. Every reference is
-/// logged with what happened to it.
+/// and, when one reference caused it, that reference. The call is logged as
+/// one request: with every reference when it was served or refused as a
+/// whole, with only the one that caused a refusal otherwise.
 pub fn resolve(ctx: &Context, kind: &str, refs: &[String]) -> Result<Vec<Secret>, (Code, Option<String>)> {
     let refuse_all = |code: Code| {
-        for reference in refs {
-            ctx.record(kind, reference, code.as_str());
-        }
+        ctx.record(kind, refs, code.as_str());
         Err((code, None))
     };
 
@@ -154,13 +177,12 @@ pub fn resolve(ctx: &Context, kind: &str, refs: &[String]) -> Result<Vec<Secret>
     let request = Request::Resolve { project: project.id.clone(), refs: refs.to_vec() };
     match client::request(&ctx.paths, &request) {
         Ok(Response::Values { values }) if values.len() == refs.len() => {
-            for reference in refs {
-                ctx.record(kind, reference, "served");
-            }
+            ctx.record(kind, refs, "served");
             Ok(values)
         }
+        // The other references were not refused: name only this one.
         Ok(Response::Refused { code, reference: Some(reference) }) => {
-            ctx.record(kind, &reference, code.as_str());
+            ctx.record(kind, std::slice::from_ref(&reference), code.as_str());
             Err((code, Some(reference)))
         }
         Ok(Response::Refused { code, reference: None }) => refuse_all(code),

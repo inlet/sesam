@@ -291,22 +291,22 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     0
 }
 
-/// The reason an agent gave the last time a request that falls under this
-/// new entry was refused in this project.
+/// The reason an agent gave the last time a request with a reference that
+/// falls under this new entry was refused in this project.
 fn latest_refused_reason(events: &[Event], project: &str, entry: &str) -> Option<String> {
     let entry = Reference::parse_entry(entry).ok()?;
+    let falls_under_entry = |reference: &str| {
+        Reference::parse(reference).is_ok_and(|asked| {
+            same_name(&asked.vault, &entry.vault)
+                && same_name(&asked.item, &entry.item)
+                && (entry.is_whole_item() || asked.key() == entry.key())
+        })
+    };
     events
         .iter()
         .rev()
         .filter(|event| event.event == "request" && event.project.as_deref() == Some(project))
         .filter(|event| event.outcome.as_deref() != Some("served"))
-        .filter(|event| {
-            let asked = event.reference.as_deref().and_then(|reference| Reference::parse(reference).ok());
-            asked.is_some_and(|asked| {
-                same_name(&asked.vault, &entry.vault)
-                    && same_name(&asked.item, &entry.item)
-                    && (entry.is_whole_item() || asked.key() == entry.key())
-            })
-        })
+        .filter(|event| event.all_references().into_iter().any(falls_under_entry))
         .find_map(|event| event.reason.clone())
 }

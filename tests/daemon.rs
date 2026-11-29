@@ -299,11 +299,19 @@ fn only_requests_are_logged_on_a_clients_behalf() {
         ..sesam::log::Event::default()
     };
 
+    let call = |kind: &str| sesam::log::Event {
+        reference: None,
+        references: vec!["op://Private/A/token".to_string(), "op://Private/B/token".to_string()],
+        ..event(kind)
+    };
+
     assert_eq!(sb.request(&Request::Record { event: event("request") }), Ok(Response::Ok));
     assert!(matches!(sb.request(&Request::Record { event: event("approve") }), Ok(Response::Refused { .. })));
+    assert_eq!(sb.request(&Request::RecordCall { event: call("request") }), Ok(Response::Ok));
+    assert!(matches!(sb.request(&Request::RecordCall { event: call("approve") }), Ok(Response::Refused { .. })));
 
-    let kinds: Vec<String> = log::read(&sb.paths()).into_iter().map(|e| e.event).filter(|e| e != "unlock").collect();
-    assert_eq!(kinds, ["request"]);
+    let logged: Vec<sesam::log::Event> = log::read(&sb.paths()).into_iter().filter(|e| e.event != "unlock").collect();
+    assert_eq!(logged, [event("request"), call("request")]);
 }
 
 #[cfg(target_os = "linux")]

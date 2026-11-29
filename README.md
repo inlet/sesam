@@ -122,11 +122,14 @@ Unlocked until 11:00
   or for another one with `--project <name>`. It shows the entries and asks
   first. Their values leave memory at once while other projects stay
   unlocked, and the next `sesam unlock` asks for them again.
-- `sesam log` shows what was asked, for which project and why. Useful
-  filters: `--refused`, `--project <name>`, `--since 12h`. With `--verbose`
-  it also shows, under each request, which agent asked, its session when the
-  agent gives one, the directory and the requesting processes, nearest first.
-  The log file is `~/.local/state/sesam/log.jsonl`. Once it has reached 4 MB,
+- `sesam log` shows what was asked, for which project and why, one line per
+  call: an `op run` with fifteen references is one line that names the first
+  and how many more. A call refused because of one reference names only
+  that one. Useful filters: `--refused`, `--project <name>`, `--since 12h`.
+  With `--verbose` it also shows, under each request, every reference of a
+  call that asked for several, which agent asked, its session when the agent
+  gives one, the directory and the requesting processes, nearest first. The
+  log file is `~/.local/state/sesam/log.jsonl`. Once it has reached 4 MB,
   `sesam unlock` renames it to `log.1.jsonl`, which replaces the one before;
   `sesam log` shows both.
 

@@ -3,14 +3,16 @@
 
 mod support;
 
+use sesam::log::{self, Event};
 use sesam::protocol::Request;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use support::{stderr, stdout, Sandbox, NUL_REF, TOKEN_REF};
+use support::{stderr, stdout, Build, Sandbox, NUL_REF, TOKEN_REF};
 
 const CONCEALED: &str = "<concealed by sesam>";
 
@@ -28,6 +30,45 @@ fn write_env(dir: &Path, text: &str) {
     fs::write(dir.join(".env"), text).unwrap();
 }
 
+/// The requests in the sandbox's log, oldest first.
+fn requests(sb: &Sandbox) -> Vec<Event> {
+    log::read(&sb.paths()).into_iter().filter(|event| event.event == "request").collect()
+}
+
+const USER_REF: &str = "op://Private/App Store Connect/username";
+
+#[test]
+fn a_call_is_logged_once_with_all_its_references() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    // The same reference from the environment is asked, and listed, once.
+    let mut cmd = op_run(&sb, &project, &["--env-file=.env", "--", "true"]);
+    cmd.env("DIRECT", TOKEN_REF);
+    let out = output(cmd);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+
+    let logged = requests(&sb);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].kind.as_deref(), Some("run"));
+    assert_eq!(logged[0].outcome.as_deref(), Some("served"));
+    assert_eq!(logged[0].reason.as_deref(), Some("run the command"));
+    assert_eq!(logged[0].reference, None);
+    assert_eq!(logged[0].references, [TOKEN_REF, USER_REF]);
+
+    // Refused for the whole call: still one request, with every reference.
+    let locked = Sandbox::new();
+    let project = locked.project_with_manifest("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    let out = output(op_run(&locked, &project, &["--env-file=.env", "--", "true"]));
+    assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));
+
+    let logged = requests(&locked);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].outcome.as_deref(), Some("locked"));
+    assert_eq!(logged[0].references, [TOKEN_REF, USER_REF]);
+}
+
 #[test]
 fn env_file_references_reach_the_command() {
     let sb = Sandbox::new();
@@ -42,6 +83,65 @@ fn env_file_references_reach_the_command() {
     let out = output(op_run(&sb, &project, &["--env-file=.env", "--no-masking", "--", "sh", "-c", script]));
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "tok-123|hello|patrick");
+}
+
+/// The requests that reach a stand-in background process of this `build`
+/// when an `op run` with two references may reach the socket but not write
+/// the log, as in Codex's sandbox with network access. The stand-in refuses
+/// the call as locked.
+fn requests_from_a_call_that_cannot_log_itself(build: Build) -> Vec<serde_json::Value> {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    let paths = sb.paths();
+    fs::create_dir_all(&paths.state_dir).unwrap();
+    fs::write(paths.log_file(), "").unwrap();
+    fs::set_permissions(paths.log_file(), fs::Permissions::from_mode(0o400)).unwrap();
+    let taken = sb.background_process_of(build);
+
+    let out = output(op_run(&sb, &project, &["--env-file=.env", "--", "true"]));
+    assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));
+    // Leave nothing for the sandbox to lock when it is dropped.
+    fs::remove_file(paths.socket()).unwrap();
+    taken.try_iter().collect()
+}
+
+fn ops(requests: &[serde_json::Value]) -> Vec<&str> {
+    requests.iter().map(|request| request["op"].as_str().unwrap_or("?")).collect()
+}
+
+#[test]
+fn a_call_the_client_cannot_log_itself_is_handed_over_whole() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes to a read-only file; run the suite as a user
+    }
+    let requests = requests_from_a_call_that_cannot_log_itself(Build::This);
+
+    // Confirmed at once: no line per reference after it.
+    assert_eq!(ops(&requests), ["resolve", "record_call"], "{requests:?}");
+    assert_eq!(requests[1]["event"]["references"], serde_json::json!([TOKEN_REF, USER_REF]));
+    assert_eq!(requests[1]["event"]["outcome"], "locked");
+}
+
+#[test]
+fn an_earlier_background_process_gets_one_record_per_reference() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes to a read-only file; run the suite as a user
+    }
+    let requests = requests_from_a_call_that_cannot_log_itself(Build::Earlier);
+
+    assert_eq!(ops(&requests), ["resolve", "record_call", "record", "record"], "{requests:?}");
+    assert_eq!(requests[1]["event"]["references"], serde_json::json!([TOKEN_REF, USER_REF]));
+    // What that build writes in full: one line per reference.
+    for (request, reference) in requests[2..].iter().zip([TOKEN_REF, USER_REF]) {
+        let event = &request["event"];
+        assert_eq!(event["reference"], reference, "{request}");
+        assert!(event.get("references").is_none(), "{request}");
+        assert_eq!(event["outcome"], "locked", "{request}");
+        assert_eq!(event["reason"], "run the command", "{request}");
+    }
 }
 
 #[test]
@@ -115,6 +215,13 @@ fn refusal_stops_before_the_command_starts() {
     assert_eq!(out.status.code(), Some(77));
     assert!(stderr(&out).starts_with("sesam: not_approved: op://Private/Cloudflare API/other "));
     assert!(!marker.exists(), "the command ran although a reference was refused");
+    // The log names the reference that was refused, and only that one: the
+    // other one is approved.
+    let logged = requests(&sb);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].outcome.as_deref(), Some("not_approved"));
+    assert_eq!(logged[0].reference.as_deref(), Some("op://Private/Cloudflare API/other"));
+    assert!(logged[0].references.is_empty(), "{logged:?}");
 
     // Without a reason nothing runs either.
     let mut cmd = op_run(&sb, &project, &["--", "touch", marker.to_str().unwrap()]);
@@ -246,4 +353,32 @@ fn forms_that_are_not_answered_are_refused() {
     let missing = output(op_run(&sb, &project, &["--env-file=nope.env", "--", "true"]));
     assert_eq!(missing.status.code(), Some(70));
     assert!(stderr(&missing).contains("nope.env"));
+}
+
+/// Codex with network access: the socket is reachable, but the command may
+/// not write outside the workspace. `sandbox-exec` is macOS's own.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sandboxed_call_with_several_references_is_logged_whole() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    let state_dir = sb.paths().state_dir;
+    let no_writes = format!("(version 1)(allow default)(deny file-write* (subpath {:?}))", state_dir.to_str().unwrap());
+
+    let mut cmd = sb.command("/usr/bin/sandbox-exec");
+    cmd.args(["-p", &no_writes])
+        .arg(sb.bin.join("op"))
+        .args(["run", "--env-file=.env", "--", "true"])
+        .current_dir(&project)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy");
+    let out = output(cmd);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+
+    let logged = requests(&sb);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].outcome.as_deref(), Some("served"));
+    assert_eq!(logged[0].agent.as_deref(), Some("Codex"));
+    assert_eq!(logged[0].references, [TOKEN_REF, USER_REF]);
 }

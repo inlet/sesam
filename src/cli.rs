@@ -320,7 +320,13 @@ fn show_log(mut parser: lexopt::Parser) -> i32 {
             None => event.event.clone(),
         });
         parts.extend(event.kind.clone());
-        parts.extend(event.reference.clone());
+        // One call is one line, also with many references; `--verbose`
+        // lists them all.
+        match event.all_references()[..] {
+            [] => {}
+            [one] => parts.push(one.to_string()),
+            [first, ref more @ ..] => parts.push(format!("{first} (and {} more)", more.len())),
+        }
         if let Some(reason) = &event.reason {
             parts.push(format!("\"{reason}\""));
         }
@@ -338,10 +344,18 @@ fn show_log(mut parser: lexopt::Parser) -> i32 {
 
 /// For `sesam log --verbose`: one indented line for each of the agent, the
 /// session, the directory and the processes that the event holds. The
-/// processes come one per line, nearest first, their paths lined up.
+/// processes come one per line, nearest first, their paths lined up. A call
+/// that asked for several references lists them first, one per line, as
+/// its line in the log names only the first.
 fn details(event: &log::Event) -> Vec<String> {
     let mut lines = Vec::new();
     let mut add = |label: &str, value: &str| lines.push(format!("    {label:<9}  {value}"));
+    let references = event.all_references();
+    if references.len() > 1 {
+        for (index, reference) in references.into_iter().enumerate() {
+            add(if index == 0 { "asked for" } else { "" }, reference);
+        }
+    }
     for (label, value) in [("agent", &event.agent), ("session", &event.session), ("directory", &event.cwd)] {
         if let Some(value) = value {
             add(label, value);

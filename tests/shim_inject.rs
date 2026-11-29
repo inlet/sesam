@@ -2,6 +2,7 @@
 
 mod support;
 
+use sesam::log;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -29,6 +30,23 @@ fn replaces_references_from_stdin_to_stdout() {
     let out = inject(&sb, &project, &[], TEMPLATE.as_bytes());
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), FILLED);
+}
+
+#[test]
+fn a_template_is_logged_once() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    let template = format!("{TEMPLATE}again={{{{ op://Private/Cloudflare API/token }}}}\n");
+
+    let out = inject(&sb, &project, &[], template.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+
+    let logged: Vec<log::Event> = log::read(&sb.paths()).into_iter().filter(|e| e.event == "request").collect();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].kind.as_deref(), Some("inject"));
+    assert_eq!(logged[0].outcome.as_deref(), Some("served"));
+    assert_eq!(logged[0].reason.as_deref(), Some("fill the config"));
+    assert_eq!(logged[0].references, ["op://Private/Cloudflare API/token", "op://vlt1/itm2/username"]);
 }
 
 #[test]
