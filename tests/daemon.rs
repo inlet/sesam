@@ -8,7 +8,7 @@ use sesam::protocol::{Code, ProjectStatus, Request, Response};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use support::{fixture, secret, Sandbox, TOKEN_REF, TOKEN_VALUE};
+use support::{fixture, secret, write_program, Sandbox, TOKEN_REF, TOKEN_VALUE};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -236,11 +236,9 @@ fn codes_have_distinct_exit_codes() {
 /// A stand-in for the notification command: it appends its argument to a
 /// file. Returns the command and the file.
 fn notify_stub(sb: &Sandbox) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let script = sb.home.join("notify.sh");
     let record = sb.home.join("notified.txt");
-    std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n", record.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&script, &format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n", record.display()));
     (script, record)
 }
 

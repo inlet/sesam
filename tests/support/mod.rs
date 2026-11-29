@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -59,15 +59,13 @@ impl Sandbox {
 
         // The stand-in gets its own log and fixture paths baked in, so tests
         // running in parallel never share them through the environment.
-        let wrapper = realbin.join("op");
         let script = format!(
             "#!/bin/sh\nexport FAKE_OP_DIR='{}'\nexport FAKE_OP_LOG='{}'\nexec '{}' \"$@\"\n",
             fake.display(),
             fake.join("calls.log").display(),
             FAKE_OP
         );
-        fs::write(&wrapper, script).expect("stand-in wrapper");
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
+        write_program(&realbin.join("op"), &script);
 
         Sandbox { dir, home, sesam_home, bin, realbin, fake }
     }
@@ -112,6 +110,25 @@ impl Sandbox {
             Err(_) => Vec::new(),
         }
     }
+}
+
+/// Write a program that a test runs, through a shell of its own.
+///
+/// Linux does not start a file that a process holds open for writing. Had
+/// this test process written it, a process that another test thread starts
+/// during the write would get the open file too and hold it until it runs
+/// its own program, and starting the file could then fail with "Text file
+/// busy". Written by a shell of its own, it is open for writing only in that
+/// shell, which has ended when this returns. Write every program a test
+/// starts this way, not with `fs::write`.
+pub fn write_program(path: &Path, text: &str) {
+    let written = Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", text])
+        .arg(path)
+        .status()
+        .expect("run sh");
+    assert!(written.success(), "{} could not be written", path.display());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make it a program");
 }
 
 /// Run a command with the given bytes on its stdin and collect its output.
