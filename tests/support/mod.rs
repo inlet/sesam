@@ -143,6 +143,16 @@ pub fn run_with_stdin(mut cmd: Command, input: &[u8]) -> Output {
     child.wait_with_output().expect("wait")
 }
 
+/// The write end of a pipe whose reader has already gone, as in
+/// `(sleep 1; sesam status) | true`: everything written to it fails with
+/// a broken pipe. The reader is a `true` that has exited.
+pub fn reader_gone() -> Stdio {
+    let mut reader = Command::new("true").stdin(Stdio::piped()).spawn().expect("start true");
+    let pipe = reader.stdin.take().expect("stdin of true");
+    reader.wait().expect("wait for true");
+    Stdio::from(pipe)
+}
+
 pub fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

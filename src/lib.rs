@@ -17,6 +17,7 @@ pub mod install;
 pub mod log;
 pub mod manifest;
 pub mod notify;
+pub mod output;
 pub mod paths;
 pub mod project;
 pub mod protocol;
