@@ -359,6 +359,27 @@ fn a_hand_over_that_does_not_work_is_undone() {
 }
 
 #[test]
+fn an_installed_op_that_cannot_be_started_says_why() {
+    let sb = Sandbox::new();
+    // A script whose interpreter is missing: its copy cannot be started.
+    let unstartable = sb.home.join("unstartable");
+    fs::write(&unstartable, "#!/nonexistent/interpreter\n").unwrap();
+    let mut broken = opts(&sb);
+    broken.exe = unstartable;
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = install(&broken, &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    let last = console.lines.last().unwrap();
+    assert!(
+        last.starts_with("sesam: the installed op could not be started (No such file or directory (os error 2))"),
+        "{last}"
+    );
+    assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
+}
+
+#[test]
 fn uninstall_removes_only_what_install_added() {
     let sb = Sandbox::new();
     write_settings(&sb, SETTINGS);
