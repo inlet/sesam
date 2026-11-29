@@ -3,7 +3,7 @@ name = "sesam"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.84"
-description = "Answers op calls inside Claude Code from memory, so agent sessions never open a 1Password dialog"
+description = "Answers coding agents' op calls from memory, so agent sessions never open a 1Password dialog"
 license = "MIT"
 publish = false
 
