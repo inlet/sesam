@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use support::{stderr, stdout, Sandbox, NUL_REF, TOKEN_REF};
+use support::{stderr, stdout, Build, Sandbox, NUL_REF, TOKEN_REF};
 
 const CONCEALED: &str = "<concealed by sesam>";
 
@@ -85,30 +85,54 @@ fn env_file_references_reach_the_command() {
     assert_eq!(stdout(&out), "tok-123|hello|patrick");
 }
 
+/// The requests that reach a stand-in background process of this `build`
+/// when an `op run` with two references may reach the socket but not write
+/// the log, as in Codex's sandbox with network access. The stand-in refuses
+/// the call as locked.
+fn requests_from_a_call_that_cannot_log_itself(build: Build) -> Vec<serde_json::Value> {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    let paths = sb.paths();
+    fs::create_dir_all(&paths.state_dir).unwrap();
+    fs::write(paths.log_file(), "").unwrap();
+    fs::set_permissions(paths.log_file(), fs::Permissions::from_mode(0o400)).unwrap();
+    let taken = sb.background_process_of(build);
+
+    let out = output(op_run(&sb, &project, &["--env-file=.env", "--", "true"]));
+    assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));
+    // Leave nothing for the sandbox to lock when it is dropped.
+    fs::remove_file(paths.socket()).unwrap();
+    taken.try_iter().collect()
+}
+
+fn ops(requests: &[serde_json::Value]) -> Vec<&str> {
+    requests.iter().map(|request| request["op"].as_str().unwrap_or("?")).collect()
+}
+
+#[test]
+fn a_call_the_client_cannot_log_itself_is_handed_over_whole() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes to a read-only file; run the suite as a user
+    }
+    let requests = requests_from_a_call_that_cannot_log_itself(Build::This);
+
+    // Confirmed at once: no line per reference after it.
+    assert_eq!(ops(&requests), ["resolve", "record_call"], "{requests:?}");
+    assert_eq!(requests[1]["event"]["references"], serde_json::json!([TOKEN_REF, USER_REF]));
+    assert_eq!(requests[1]["event"]["outcome"], "locked");
+}
+
 #[test]
 fn an_earlier_background_process_gets_one_record_per_reference() {
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         return; // root writes to a read-only file; run the suite as a user
     }
-    let sb = Sandbox::new();
-    let project = sb.project_with_manifest("bleep");
-    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
-    // The command may reach the socket but not write the log, as in Codex's
-    // sandbox with network access, so it hands its line to the background
-    // process. That process still runs an earlier build.
-    let paths = sb.paths();
-    fs::create_dir_all(&paths.state_dir).unwrap();
-    fs::write(paths.log_file(), "").unwrap();
-    fs::set_permissions(paths.log_file(), fs::Permissions::from_mode(0o400)).unwrap();
-    let taken = sb.background_process_of_an_earlier_build();
+    let requests = requests_from_a_call_that_cannot_log_itself(Build::Earlier);
 
-    let out = output(op_run(&sb, &project, &["--env-file=.env", "--", "true"]));
-    assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));
-
-    let requests: Vec<serde_json::Value> = taken.try_iter().collect();
-    let ops: Vec<&str> = requests.iter().map(|request| request["op"].as_str().unwrap_or("?")).collect();
-    assert_eq!(ops, ["resolve", "record_call", "record", "record"], "{requests:?}");
+    assert_eq!(ops(&requests), ["resolve", "record_call", "record", "record"], "{requests:?}");
     assert_eq!(requests[1]["event"]["references"], serde_json::json!([TOKEN_REF, USER_REF]));
     // What that build writes in full: one line per reference.
     for (request, reference) in requests[2..].iter().zip([TOKEN_REF, USER_REF]) {
@@ -118,8 +142,6 @@ fn an_earlier_background_process_gets_one_record_per_reference() {
         assert_eq!(event["outcome"], "locked", "{request}");
         assert_eq!(event["reason"], "run the command", "{request}");
     }
-    // Leave nothing for the sandbox to lock when it is dropped.
-    fs::remove_file(paths.socket()).unwrap();
 }
 
 #[test]
