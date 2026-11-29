@@ -23,7 +23,7 @@ usage: sesam <command>
                             take back a project's approvals; the next unlock asks again
   status                    locked or unlocked, until when, for which projects
   check                     can the project in this directory use its secrets now?
-  log [--project <name>] [--since <4h|90m>] [--refused]
+  log [--project <name>] [--since <4h|90m>] [--refused] [--verbose]
                             what was asked, by whom and why
   install                   put sesam in front of op and add the session hook (asks first)
   uninstall                 take both out again
@@ -287,9 +287,11 @@ fn check() -> i32 {
 
 fn show_log(mut parser: lexopt::Parser) -> i32 {
     let mut filter = Filter::default();
+    let mut verbose = false;
     loop {
         match parser.next() {
             Ok(Some(Long("refused"))) => filter.refused_only = true,
+            Ok(Some(Long("verbose"))) => verbose = true,
             Ok(Some(Long("project"))) => match parser.value().ok().and_then(|value| value.into_string().ok()) {
                 Some(name) => filter.project = Some(name),
                 None => return usage_error(None),
@@ -322,7 +324,34 @@ fn show_log(mut parser: lexopt::Parser) -> i32 {
         if let Some(reason) = &event.reason {
             parts.push(format!("\"{reason}\""));
         }
-        println!("{}", parts.join("  "));
+        // An agent writes the reason, and more. It must not be able to
+        // rewrite the lines of the record the owner reads.
+        println!("{}", unlock::printable(&parts.join("  ")));
+        if verbose {
+            for line in details(event) {
+                println!("{}", unlock::printable(&line));
+            }
+        }
     }
     0
+}
+
+/// For `sesam log --verbose`: one indented line for each of the agent, the
+/// session, the directory and the processes that the event holds. The
+/// processes come one per line, nearest first, their paths lined up.
+fn details(event: &log::Event) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut add = |label: &str, value: &str| lines.push(format!("    {label:<9}  {value}"));
+    for (label, value) in [("agent", &event.agent), ("session", &event.session), ("directory", &event.cwd)] {
+        if let Some(value) = value {
+            add(label, value);
+        }
+    }
+    let width = event.processes.iter().map(|process| process.pid.to_string().len()).max().unwrap_or(0);
+    for (index, process) in event.processes.iter().enumerate() {
+        let pid = format!("{:>width$}", process.pid);
+        let value = if process.exe.is_empty() { pid } else { format!("{pid}  {}", process.exe) };
+        add(if index == 0 { "processes" } else { "" }, &value);
+    }
+    lines
 }

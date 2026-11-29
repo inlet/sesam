@@ -2,7 +2,8 @@
 
 mod support;
 
-use sesam::log::{self, Event};
+use sesam::log::{self, Event, Proc};
+use sesam::timefmt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -240,6 +241,115 @@ fn log_filters_refusals() {
     assert_eq!(lines(&["log", "--project", "other"]).len(), 1);
     assert_eq!(lines(&["log", "--since", "1h"]).len(), 3);
     assert_eq!(lines(&["log", "--project=bleep", "--since=1h", "--refused"]).len(), 0);
+}
+
+/// `--verbose` adds, under each event, what it holds of the agent, its
+/// session, the directory and the processes, also with the filters.
+#[test]
+// The first event names every field there is now; `..Event::default()`
+// keeps it compiling when `Event` gets one more.
+#[allow(clippy::needless_update)]
+fn log_verbose_shows_who_asked_from_where() {
+    let sb = Sandbox::new();
+    let now = log::now();
+    let (first, second, third) = (now - 300, now - 200, now - 100);
+    let proc = |pid: i32, exe: &str| Proc { pid, exe: exe.to_string() };
+    let paths = sb.paths();
+    log::append(
+        &paths,
+        &Event {
+            time: first,
+            event: "request".to_string(),
+            project: Some("bleep".to_string()),
+            cwd: Some("/work/bleep".to_string()),
+            session: Some("5c1d2e3f".to_string()),
+            agent: Some("Claude Code".to_string()),
+            kind: Some("read".to_string()),
+            reference: Some("op://Private/A/token".to_string()),
+            reason: Some("run the tests".to_string()),
+            outcome: Some("served".to_string()),
+            processes: vec![proc(81234, "/bin/zsh"), proc(900, "/Applications/Ghostty.app/Contents/MacOS/ghostty")],
+            ..Event::default()
+        },
+    );
+    // No session, an executable that was not found, and a directory an
+    // agent named with an escape sequence in it.
+    log::append(
+        &paths,
+        &Event {
+            time: second,
+            event: "request".to_string(),
+            project: Some("other".to_string()),
+            cwd: Some("/work/other\u{1b}[2K".to_string()),
+            agent: Some("Codex".to_string()),
+            kind: Some("run".to_string()),
+            reference: Some("op://Private/B/key".to_string()),
+            reason: Some("deploy".to_string()),
+            outcome: Some("locked".to_string()),
+            processes: vec![proc(4242, "")],
+            ..Event::default()
+        },
+    );
+    log::append(&paths, &Event { time: third, event: "unlock".to_string(), ..Event::default() });
+
+    let first_block = format!(
+        "{}  bleep  request/served  read  op://Private/A/token  \"run the tests\"\n\
+         \x20   agent      Claude Code\n\
+         \x20   session    5c1d2e3f\n\
+         \x20   directory  /work/bleep\n\
+         \x20   processes  81234  /bin/zsh\n\
+         \x20                900  /Applications/Ghostty.app/Contents/MacOS/ghostty\n",
+        timefmt::date_clock(first)
+    );
+    let second_block = format!(
+        "{}  other  request/locked  run  op://Private/B/key  \"deploy\"\n\
+         \x20   agent      Codex\n\
+         \x20   directory  /work/other\u{FFFD}[2K\n\
+         \x20   processes  4242\n",
+        timefmt::date_clock(second)
+    );
+    let third_block = format!("{}  -  unlock\n", timefmt::date_clock(third));
+
+    let output = |args: &[&str]| -> String {
+        let out = sesam(&sb, &sb.home, false, args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+
+    assert_eq!(output(&["log", "--verbose"]), format!("{first_block}{second_block}{third_block}"));
+    assert_eq!(output(&["log", "--verbose", "--since", "1h"]), format!("{first_block}{second_block}{third_block}"));
+    assert_eq!(output(&["log", "--verbose", "--refused"]), second_block);
+    assert_eq!(output(&["log", "--project", "bleep", "--verbose"]), first_block);
+    // Without the flag, only the first line of each.
+    let first_lines: String = [&first_block, &second_block, &third_block]
+        .iter()
+        .map(|block| block.split_inclusive('\n').next().unwrap())
+        .collect();
+    assert_eq!(output(&["log"]), first_lines);
+}
+
+/// The reason is the agent's own text. An escape sequence in it must not
+/// rewrite the lines the owner reads, as it must not in `sesam unlock`.
+#[test]
+fn log_shows_no_control_characters() {
+    let sb = Sandbox::new();
+    let event = Event {
+        time: log::now(),
+        event: "request".to_string(),
+        project: Some("bleep".to_string()),
+        kind: Some("read".to_string()),
+        reference: Some("op://Private/A/token".to_string()),
+        reason: Some("run\u{1b}[2K\rfake".to_string()),
+        outcome: Some("served".to_string()),
+        ..Event::default()
+    };
+    log::append(&sb.paths(), &event);
+
+    let out = sesam(&sb, &sb.home, false, &["log"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.ends_with("\"run\u{FFFD}[2K\u{FFFD}fake\"\n"), "{text:?}");
+    assert!(!text.contains(['\u{1b}', '\r']), "{text:?}");
 }
 
 #[test]
