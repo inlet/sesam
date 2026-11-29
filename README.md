@@ -123,11 +123,12 @@ Unlocked until 11:00
   first. Their values leave memory at once while other projects stay
   unlocked, and the next `sesam unlock` asks for them again.
 - `sesam log` shows what was asked, for which project and why. Useful
-  filters: `--refused`, `--project <name>`, `--since 12h`. The log file itself
-  (`~/.local/state/sesam/log.jsonl`) also holds which agent asked, its
-  session when the agent gives one, the directory and the requesting
-  processes. Once it has reached 4 MB, `sesam unlock` renames it to
-  `log.1.jsonl`, which replaces the one before; `sesam log` shows both.
+  filters: `--refused`, `--project <name>`, `--since 12h`. With `--verbose`
+  it also shows, under each request, which agent asked, its session when the
+  agent gives one, the directory and the requesting processes, nearest first.
+  The log file is `~/.local/state/sesam/log.jsonl`. Once it has reached 4 MB,
+  `sesam unlock` renames it to `log.1.jsonl`, which replaces the one before;
+  `sesam log` shows both.
 
 The values live in the memory of a background process that `sesam unlock`
 starts and that stops by itself at the end of the unlock. sesam itself writes
