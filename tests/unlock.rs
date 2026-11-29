@@ -206,6 +206,15 @@ fn refused_request_reason_is_shown_with_the_new_entry() {
     };
     let paths = sb.paths();
     log::append(&paths, &refusal(10, "op://Private/App Store Connect/username", "an older try", "bleep"));
+    // One call that asked for several references; the token is not the first.
+    log::append(
+        &paths,
+        &Event {
+            reference: None,
+            references: vec!["op://Private/App Store Connect/username".to_string(), TOKEN_REF.to_string()],
+            ..refusal(15, "", "start the dashboard", "bleep")
+        },
+    );
     log::append(
         &paths,
         &refusal(20, "op://private/app store connect/AuthKey_ABC.p8", "TestFlight upload of build 42", "bleep"),
@@ -216,10 +225,11 @@ fn refused_request_reason_is_shown_with_the_new_entry() {
     let (_, console) = unlock(&sb, &root, &[true]);
 
     assert_eq!(
-        console.lines[..5],
+        console.lines[..6],
         [
             "bleep  2 secrets, 2 new:",
             "  + op://Private/Cloudflare API/token",
+            "    asked by an agent: \"start the dashboard\"",
             "  + op://Private/App Store Connect (whole item)",
             "    asked by an agent: \"TestFlight upload of build 42\"",
             "  Approve? [y/n]",
