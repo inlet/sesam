@@ -1,6 +1,6 @@
 [package]
 name = "sesam"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.84"
 description = "Answers coding agents' op calls from memory, so agent sessions never open a 1Password dialog"
