@@ -8,7 +8,7 @@ use sesam::protocol::{Request, Response};
 use sesam::store::Store;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use support::{write_manifest, Sandbox, ScriptedConsole, APP_STORE_ENTRY, HOUR, TOKEN_REF};
+use support::{write_manifest, NoConfirmation, Sandbox, ScriptedConsole, APP_STORE_ENTRY, HOUR, TOKEN_REF};
 
 const ZONE_REF: &str = "op://Private/Cloudflare API/Zone/id";
 
@@ -367,6 +367,31 @@ fn nothing_left_to_unlock_wipes_what_was_unlocked() {
     // What the owner just took away must not be served for hours more.
     assert_eq!(sb.request(&Request::Status), Err(sesam::protocol::Code::Locked));
     assert!(!served(&sb, &root, TOKEN_REF));
+}
+
+#[test]
+fn nothing_left_to_unlock_but_a_lock_that_is_not_confirmed_is_reported() {
+    let sb = Sandbox::new();
+
+    // What an earlier unlock handed over may still be held, and served
+    // once the background process answers again.
+    for how in NoConfirmation::ALL {
+        sb.background_process_without_confirmation(how);
+        let (code, console) = unlock(&sb, &sb.home, &[]);
+        assert_eq!(code, 70, "{how:?}");
+        assert_eq!(
+            console.lines,
+            ["sesam: nothing to unlock, but the background process did not confirm the lock. \
+                 It may hold values until the unlock ends; run `sesam lock`, or end the `sesam daemon` process."],
+            "{how:?}"
+        );
+    }
+
+    // A socket that nobody listens on any more, as a crash leaves it.
+    sb.stale_socket();
+    let (code, console) = unlock(&sb, &sb.home, &[]);
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(console.lines, ["Nothing to unlock."]);
 }
 
 #[test]
