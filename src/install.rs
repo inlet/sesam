@@ -694,6 +694,15 @@ pub fn uninstall(home: &Path, in_agent_session: bool, console: &mut dyn Console)
         // Only when nothing else was put there.
         let _ = fs::remove_dir(&places.skill_dir);
     }
+    // The program last, and only when everything else went: the hook and the
+    // links run it, and without it `sesam uninstall` cannot be run again.
+    if failed && our_program {
+        console.say(
+            "sesam: not everything could be removed, so ~/.local/bin/sesam stays. \
+             Run `sesam uninstall` again to see what is left.",
+        );
+        return 70;
+    }
     if our_program {
         failed |= fs::remove_file(&places.sesam).is_err();
     }

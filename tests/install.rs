@@ -772,6 +772,44 @@ fn settings_that_cannot_be_written_keep_what_was_already_there() {
 }
 
 #[test]
+fn uninstall_keeps_the_program_while_the_hook_cannot_be_removed() {
+    // The hook runs ~/.local/bin/sesam. Without the program every new session
+    // would run a command that is gone, and `sesam uninstall` could not be
+    // run again to take the hook out.
+    if running_as_root() {
+        return;
+    }
+    let sb = Sandbox::new();
+    write_settings(&sb, SETTINGS);
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+    settings_read_only(&sb, true);
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = uninstall(&sb.home, false, &mut console);
+
+    settings_read_only(&sb, false);
+    assert_eq!(code, 70, "{}", console.text());
+    assert!(sb.home.join(".local/bin/sesam").exists(), "the program the hook runs was removed");
+    assert_eq!(settings(&sb)["hooks"]["SessionStart"][1], our_entry(&sb));
+    assert_eq!(
+        console.lines.last().unwrap(),
+        "sesam: not everything could be removed, so ~/.local/bin/sesam stays. \
+         Run `sesam uninstall` again to see what is left."
+    );
+    // What could be removed is gone.
+    assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
+    assert!(!skill_dir(&sb).exists(), "the skill was left behind");
+
+    // Once the settings can be written, uninstall finishes the job.
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert!(nothing_installed(&sb));
+    let original: Value = serde_json::from_str(SETTINGS).unwrap();
+    assert_eq!(settings(&sb), original);
+}
+
+#[test]
 fn uninstall_on_omarchy_removes_link_dropin_and_directory() {
     let sb = Sandbox::new();
     let env_d = sb.home.join(".config/uwsm/env.d");
