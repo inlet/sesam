@@ -585,3 +585,56 @@ fn a_damaged_approvals_file_is_left_as_it_is() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
     assert_eq!(sb.stub_calls().len(), op_calls);
 }
+
+#[test]
+fn the_background_process_does_not_keep_what_the_caller_left_open() {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    let dir = sb.fake.parent().unwrap();
+
+    // The other end of what the caller leaves open: a pipe with a name. Its
+    // read end sees end-of-file once nobody holds the write end any more.
+    let fifo = dir.join("held");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid, NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    // Non-blocking, so opening it does not wait for a writer.
+    let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+
+    // `sesam unlock` starts the background process with this program. A
+    // redirection on a command is passed to that command, so the write end
+    // comes along as descriptor 7, open without close-on-exec, as anything
+    // a shell, editor or script leaves open would. This test process itself
+    // never holds it, so no other test's child can inherit it.
+    let caller = dir.join("sesam-leaving-7-open");
+    let wrapper = format!("#!/bin/sh\nexec '{}' \"$@\" 7>>'{}'\n", support::SESAM_BIN, fifo.display());
+    support::write_program(&caller, &wrapper);
+    let mut opts = sb.unlock_opts(&root, HOUR);
+    opts.exe = caller;
+
+    let mut console = ScriptedConsole::answering(&[true]);
+    let code = sesam::unlock::run(&sb.paths(), &opts, &mut console);
+    assert_eq!(code, 0, "{}", console.text());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match reader.read(&mut [0u8; 16]) {
+            Ok(0) => break,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the background process still holds a descriptor the caller of unlock left open (waited 5 s)"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => panic!("unexpected read: {other:?}"),
+        }
+    }
+    // The end-of-file came from closing it, not from a process that died.
+    assert!(served(&sb, &root, TOKEN_REF));
+}
