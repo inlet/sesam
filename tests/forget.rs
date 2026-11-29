@@ -27,7 +27,7 @@ fn forget(sb: &Sandbox, cwd: &Path, project: Option<&str>, answers: &[bool]) -> 
 /// Make the project that `root` belongs to known, with these approvals.
 fn approve(sb: &Sandbox, root: &Path, entries: &[&str]) {
     let paths = sb.paths();
-    let mut store = Store::load(&paths);
+    let mut store = Store::load(&paths).unwrap();
     let project = sesam::project::locate(root).expect("a project");
     store.remember(&project);
     store.projects.get_mut(&project.id).unwrap().approved = entries.iter().map(|entry| entry.to_string()).collect();
@@ -35,7 +35,7 @@ fn approve(sb: &Sandbox, root: &Path, entries: &[&str]) {
 }
 
 fn approved(sb: &Sandbox, root: &Path) -> Vec<String> {
-    Store::load(&sb.paths()).projects.get(&sb.project_id(root)).map(|p| p.approved.clone()).unwrap_or_default()
+    Store::load(&sb.paths()).unwrap().projects.get(&sb.project_id(root)).map(|p| p.approved.clone()).unwrap_or_default()
 }
 
 fn served(sb: &Sandbox, project_id: &str) -> bool {
@@ -65,7 +65,7 @@ fn shows_the_approved_entries_and_forgets_them_when_the_owner_agrees() {
     );
     assert!(approved(&sb, &root).is_empty());
     // The project itself stays known.
-    assert_eq!(Store::load(&sb.paths()).projects[&sb.project_id(&root)].name, "bleep");
+    assert_eq!(Store::load(&sb.paths()).unwrap().projects[&sb.project_id(&root)].name, "bleep");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn says_so_when_nothing_is_approved() {
     let (code, console) = forget(&sb, &unknown, None, &[]);
     assert_eq!((code, console.lines), (0, vec!["Nothing is approved for blop.".to_string()]));
     // Asking about a project does not make it known.
-    assert!(!Store::load(&sb.paths()).projects.contains_key(&sb.project_id(&unknown)));
+    assert!(!Store::load(&sb.paths()).unwrap().projects.contains_key(&sb.project_id(&unknown)));
 }
 
 #[test]
@@ -271,7 +271,7 @@ impl sesam::unlock::Console for MeanwhileConsole {
     }
 
     fn ask(&mut self, question: &str) -> bool {
-        let mut store = Store::load(&self.paths);
+        let mut store = Store::load(&self.paths).unwrap();
         store.remember(&sesam::project::locate(&self.meanwhile).unwrap());
         store.save(&self.paths).unwrap();
         self.inner.ask(question)
@@ -293,7 +293,7 @@ fn a_project_remembered_while_the_question_is_open_is_kept() {
     assert_eq!(sesam::forget::run(&sb.paths(), &opts(&root, None), &mut console), 0);
 
     assert!(approved(&sb, &root).is_empty());
-    assert!(Store::load(&sb.paths()).projects.contains_key(&sb.project_id(&meanwhile)));
+    assert!(Store::load(&sb.paths()).unwrap().projects.contains_key(&sb.project_id(&meanwhile)));
 }
 
 #[test]
@@ -313,5 +313,78 @@ fn approvals_that_cannot_be_saved_are_reported() {
         last.starts_with("sesam: bleep's values are no longer in memory, but the approvals could not be saved: "),
         "{last}"
     );
+    assert!(log::read(&sb.paths()).iter().all(|event| event.event != "forget"));
+}
+
+/// Leave out the first closing brace of the approvals file, as a hand edit
+/// that was not finished would. Returns what the file holds then.
+fn damage(sb: &Sandbox) -> String {
+    let file = sb.paths().projects_file();
+    let damaged = std::fs::read_to_string(&file).unwrap().replacen('}', "", 1);
+    std::fs::write(&file, &damaged).unwrap();
+    damaged
+}
+
+#[test]
+fn a_damaged_approvals_file_is_left_as_it_is() {
+    let sb = Sandbox::new();
+    let root = sb.git_project("bleep");
+    approve(&sb, &root, &[TOKEN_REF]);
+    let id = sb.project_id(&root);
+    sb.load(HOUR, fixture(&id));
+    let damaged = damage(&sb);
+
+    let (code, console) = forget(&sb, &root, None, &[]);
+
+    assert_eq!(code, 70, "{}", console.text());
+    let file = sb.paths().projects_file();
+    assert_eq!(console.lines.len(), 3, "{}", console.text());
+    let damaged_line = format!("sesam: {} is damaged: ", file.display());
+    assert!(console.lines[0].starts_with(&damaged_line), "{}", console.text());
+    // The owner may have wanted the values gone now.
+    assert_eq!(console.lines[2], "Nothing was forgotten; `sesam lock` wipes everything.");
+    assert!(served(&sb, &id));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+}
+
+/// A terminal whose approvals file is damaged while the question is open.
+struct DamagingConsole<'a> {
+    inner: ScriptedConsole,
+    sandbox: &'a Sandbox,
+    damaged: Option<String>,
+}
+
+impl sesam::unlock::Console for DamagingConsole<'_> {
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    fn say(&mut self, line: &str) {
+        self.inner.say(line);
+    }
+
+    fn ask(&mut self, question: &str) -> bool {
+        self.damaged = Some(damage(self.sandbox));
+        self.inner.ask(question)
+    }
+}
+
+#[test]
+fn approvals_damaged_while_the_question_is_open_are_left_as_they_are() {
+    let sb = Sandbox::new();
+    let root = sb.git_project("bleep");
+    approve(&sb, &root, &[TOKEN_REF]);
+
+    let mut console = DamagingConsole { inner: ScriptedConsole::answering(&[true]), sandbox: &sb, damaged: None };
+    let code = sesam::forget::run(&sb.paths(), &opts(&root, None), &mut console);
+
+    assert_eq!(code, 70, "{}", console.inner.text());
+    let last = console.inner.lines.last().unwrap();
+    assert!(
+        last.starts_with("sesam: bleep's values are no longer in memory, but the approvals could not be saved: "),
+        "{last}"
+    );
+    let file = sb.paths().projects_file();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), console.damaged.unwrap());
     assert!(log::read(&sb.paths()).iter().all(|event| event.event != "forget"));
 }

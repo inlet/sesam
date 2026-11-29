@@ -12,7 +12,7 @@ use crate::paths::Paths;
 use crate::project::{self, Project};
 use crate::protocol::{Request, Response};
 use crate::reference::{same_name, Reference};
-use crate::store::{self, Store};
+use crate::store::{self, LoadError, Store};
 use crate::timefmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -61,6 +61,15 @@ impl Console for Printable<'_> {
     }
 }
 
+/// The approvals file exists but cannot be used. Saving over it would lose
+/// every approval in it, so the owner is told and it is left alone.
+pub(crate) fn say_unloadable(console: &mut dyn Console, paths: &Paths, error: &LoadError) {
+    console.say(&format!("sesam: {} {error}", paths.projects_file().display()));
+    console.say(
+        "It holds what you approved and is left as it is. Repair it, or move it aside to approve everything again.",
+    );
+}
+
 /// Run the unlock conversation and return the exit code.
 pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     let console: &mut dyn Console = &mut Printable(console);
@@ -78,7 +87,13 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
         return 64;
     }
 
-    let mut store = Store::load(paths);
+    let mut store = match Store::load(paths) {
+        Ok(store) => store,
+        Err(error) => {
+            say_unloadable(console, paths, &error);
+            return 70;
+        }
+    };
     // Before reading, so that every line is read by at least one unlock
     // before it leaves the previous generation.
     log::rotate(paths);

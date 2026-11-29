@@ -10,7 +10,7 @@ use crate::project;
 use crate::protocol::{Request, Response};
 use crate::reference::Reference;
 use crate::store::Store;
-use crate::unlock::{Console, Printable};
+use crate::unlock::{say_unloadable, Console, Printable};
 use std::path::PathBuf;
 
 pub struct ForgetOpts {
@@ -29,7 +29,14 @@ pub fn run(paths: &Paths, opts: &ForgetOpts, console: &mut dyn Console) -> i32 {
         return code;
     }
 
-    let store = Store::load(paths);
+    let store = match Store::load(paths) {
+        Ok(store) => store,
+        Err(error) => {
+            say_unloadable(console, paths, &error);
+            console.say("Nothing was forgotten; `sesam lock` wipes everything.");
+            return 70;
+        }
+    };
     let (id, name) = match &opts.project {
         Some(wanted) => {
             let mut named = store.projects.iter().filter(|(_, stored)| &stored.name == wanted);
@@ -85,11 +92,16 @@ pub fn run(paths: &Paths, opts: &ForgetOpts, console: &mut dyn Console) -> i32 {
 
     // Read again: a session start may have made a project known while the
     // question was open.
-    let mut store = Store::load(paths);
-    if let Some(stored) = store.projects.get_mut(&id) {
-        stored.approved.clear();
-    }
-    if let Err(error) = store.save(paths) {
+    let saved = match Store::load(paths) {
+        Ok(mut store) => {
+            if let Some(stored) = store.projects.get_mut(&id) {
+                stored.approved.clear();
+            }
+            store.save(paths).map_err(|error| error.to_string())
+        }
+        Err(error) => Err(format!("{} {error}", paths.projects_file().display())),
+    };
+    if let Err(error) = saved {
         console.say(&format!(
             "sesam: {name}'s values are no longer in memory, but the approvals could not be saved: {error}"
         ));

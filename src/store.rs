@@ -6,6 +6,7 @@ use crate::paths::Paths;
 use crate::project::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
@@ -23,13 +24,32 @@ pub struct StoredProject {
     pub approved: Vec<String>,
 }
 
+/// Why the file could not be loaded. It holds every approval, so it must
+/// not be saved over then: the owner may still repair it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadError {
+    Unreadable(String),
+    Damaged(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LoadError::Unreadable(why) => write!(f, "cannot be read: {why}"),
+            LoadError::Damaged(why) => write!(f, "is damaged: {why}"),
+        }
+    }
+}
+
 impl Store {
-    /// A missing, unreadable or damaged file loads as an empty store.
-    pub fn load(paths: &Paths) -> Store {
-        std::fs::read(paths.projects_file())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    /// A missing file loads as an empty store.
+    pub fn load(paths: &Paths) -> Result<Store, LoadError> {
+        let bytes = match std::fs::read(paths.projects_file()) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Store::default()),
+            Err(error) => return Err(LoadError::Unreadable(error.to_string())),
+        };
+        serde_json::from_slice(&bytes).map_err(|error| LoadError::Damaged(error.to_string()))
     }
 
     /// Written through a temp file and a rename; private to the owner.
@@ -116,7 +136,7 @@ mod tests {
             vec!["op://Private/A/token".to_string(), "op://Private/B".to_string()];
 
         store.save(&paths).unwrap();
-        assert_eq!(Store::load(&paths), store);
+        assert_eq!(Store::load(&paths), Ok(store));
     }
 
     #[test]
@@ -143,13 +163,17 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_loads_as_empty() {
+    fn only_a_missing_file_loads_as_empty() {
         let (_dir, paths) = temp_paths();
-        assert_eq!(Store::load(&paths), Store::default());
+        assert_eq!(Store::load(&paths), Ok(Store::default()));
 
         fs::create_dir_all(&paths.config_dir).unwrap();
         fs::write(paths.projects_file(), "{not json").unwrap();
-        assert_eq!(Store::load(&paths), Store::default());
+        assert!(matches!(Store::load(&paths), Err(LoadError::Damaged(_))));
+
+        fs::remove_file(paths.projects_file()).unwrap();
+        fs::create_dir(paths.projects_file()).unwrap();
+        assert!(matches!(Store::load(&paths), Err(LoadError::Unreadable(_))));
     }
 
     #[test]
