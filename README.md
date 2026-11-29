@@ -112,7 +112,11 @@ Unlocked until 11:00
   projects.
 - `sesam lock` wipes everything at once. A reboot does the same. If the
   background process does not confirm the lock, `sesam lock` says so and
-  exits with 70.
+  exits with 70. It needs no terminal, so a script or a keyboard shortcut
+  can run it, but it refuses inside an agent session with exit code 64: an
+  agent must not end every session's access. That includes a script or a
+  command of yours that carries an agent's mark (see
+  [Known limits](#known-limits)).
 - `sesam forget` takes back what you approved for the project you are in,
   or for another one with `--project <name>`. It shows the entries and asks
   first. Their values leave memory at once while other projects stay

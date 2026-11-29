@@ -202,6 +202,12 @@ fn forget(mut parser: lexopt::Parser) -> i32 {
 }
 
 fn lock() -> i32 {
+    // An agent would end every session's access, by mistake or because
+    // something it read told it to. The owner may lock without a terminal:
+    // from a script, a shortcut or when the screen locks.
+    if let Some(code) = crate::install::refuse_agent(&mut Terminal, "lock", crate::in_agent_session()) {
+        return code;
+    }
     if !client::lock(&Paths::from_env()) {
         eprintln!(
             "sesam: the background process did not confirm the lock. It may hold values until the unlock ends; \

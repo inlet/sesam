@@ -403,12 +403,21 @@ fn write_settings(places: &Places, settings: &Value) -> io::Result<()> {
 pub(crate) fn refuse_who(console: &mut dyn Console, what: &str, in_agent_session: bool) -> Option<i32> {
     // An agent must not be able to put sesam in front of the owner's op,
     // take it away, or take back what the owner approved.
-    if in_agent_session {
-        console.say(&format!("sesam: {what} must be run by the owner, outside an agent session."));
-        return Some(64);
+    if let Some(code) = refuse_agent(console, what, in_agent_session) {
+        return Some(code);
     }
     if !console.is_terminal() {
         console.say(&format!("sesam: {what} needs an interactive terminal."));
+        return Some(64);
+    }
+    None
+}
+
+/// The agent part of `refuse_who`, for a command the owner may also run
+/// without a terminal.
+pub(crate) fn refuse_agent(console: &mut dyn Console, what: &str, in_agent_session: bool) -> Option<i32> {
+    if in_agent_session {
+        console.say(&format!("sesam: {what} must be run by the owner, outside an agent session."));
         return Some(64);
     }
     None
