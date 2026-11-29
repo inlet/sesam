@@ -447,6 +447,49 @@ fn control_characters_cannot_disguise_what_is_approved() {
     assert_eq!(approved(&sb, &root), [TOKEN_REF]);
 }
 
+/// A right-to-left override in a project name could turn the rest of its
+/// line around, a zero-width space hide in an entry, a separator break a
+/// reason in two. Each shows as the replacement character instead; an
+/// emoji shows as it is.
+#[test]
+fn format_characters_cannot_disguise_what_is_approved() {
+    let sb = Sandbox::new();
+    let name = "ok\u{202E}evil";
+    let hidden = "op://Private/Cloudflare API/to\u{200B}ken";
+    let root = sb.git_project(name);
+    std::fs::create_dir_all(root.join(".agents")).unwrap();
+    std::fs::write(root.join(".agents/vault.json"), serde_json::json!({ "secrets": [TOKEN_REF, hidden] }).to_string())
+        .unwrap();
+    log::append(
+        &sb.paths(),
+        &Event {
+            time: 10,
+            event: "request".to_string(),
+            project: Some(name.to_string()),
+            reference: Some(hidden.to_string()),
+            reason: Some("\u{1F469}\u{200D}\u{1F4BB} run the tests\u{2028}\u{2066}hidden\u{2069}".to_string()),
+            outcome: Some("locked".to_string()),
+            ..Event::default()
+        },
+    );
+
+    let (code, console) = unlock(&sb, &root, &[false]);
+
+    assert_eq!(code, 0, "{}", console.text());
+    assert_eq!(
+        console.lines,
+        [
+            "ok\u{FFFD}evil  2 secrets, 2 new:",
+            "  + op://Private/Cloudflare API/token",
+            "  + op://Private/Cloudflare API/to\u{FFFD}ken",
+            "    asked by an agent: \"\u{1F469}\u{200D}\u{1F4BB} run the tests\u{FFFD}\u{FFFD}hidden\u{FFFD}\"",
+            "  Approve? [y/n]",
+            "Nothing to unlock.",
+        ]
+    );
+    assert_eq!(console.questions, ["  Approve? [y/n]"]);
+}
+
 #[test]
 fn a_manifest_in_the_old_place_is_used_and_the_owner_is_told_to_move_it() {
     let sb = Sandbox::new();

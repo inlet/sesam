@@ -38,16 +38,76 @@ pub struct UnlockOpts {
 }
 
 /// Everything unlock shows comes partly from files an agent can write: the
-/// manifests and the reasons in the log. A control character in them could
-/// rewrite the very lines the owner reads before approving, so none reaches
-/// the terminal.
+/// manifests and the reasons in the log. A control or format character in
+/// them could rewrite the very lines the owner reads before approving, or
+/// hide in them, so every line goes through `printable` first.
 pub(crate) struct Printable<'a>(pub(crate) &'a mut dyn Console);
 
-/// The text with every control character replaced, so it can only show
-/// itself, never move the cursor or clear a line. `sesam log` prints
-/// through it too.
+/// The text with every control character and every format character
+/// replaced by U+FFFD, so that none of them can move the cursor or clear a
+/// line, turn the rest of a line around (bidirectional overrides and
+/// isolates), sit in it unseen (zero-width characters, the soft hyphen,
+/// tags) or break it in two (the line and paragraph separators). A
+/// zero-width joiner between two pictographs stays, as it builds one emoji
+/// out of several. Everything else passes as it is, also the few
+/// characters that show nothing but are not format characters, such as
+/// variation selectors. `sesam log` prints through it too.
 pub(crate) fn printable(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { char::REPLACEMENT_CHARACTER } else { c }).collect()
+    let chars: Vec<char> = text.chars().collect();
+    let joins_emoji = |index: usize| {
+        let before = index.checked_sub(1).map(|before| chars[before]);
+        let after = chars.get(index + 1).copied();
+        chars[index] == '\u{200D}'
+            && before.is_some_and(|c| c == '\u{FE0F}' || is_pictograph(c))
+            && after.is_some_and(is_pictograph)
+    };
+    (0..chars.len())
+        .map(|index| {
+            let c = chars[index];
+            if (c.is_control() || is_format(c)) && !joins_emoji(index) {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Unicode's format characters (general category Cf) and its line and
+/// paragraph separators (Zl, Zp), as of Unicode 16.0. Most show nothing
+/// themselves but change how what is around them shows. The soft hyphen is
+/// one: some terminals draw it, others do not.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+/// The blocks that emoji joined by a zero-width joiner are built from:
+/// arrows and symbols such as ↔ ♀ ❤ ⬛, and the pictographs from U+1F000 on.
+fn is_pictograph(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
 impl Console for Printable<'_> {
@@ -309,4 +369,70 @@ fn latest_refused_reason(events: &[Event], project: &str, entry: &str) -> Option
         .filter(|event| event.outcome.as_deref() != Some("served"))
         .filter(|event| event.all_references().into_iter().any(falls_under_entry))
         .find_map(|event| event.reason.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first and last code point of every range, and some in between.
+    const FORMAT: &str = "\u{00AD}\u{0600}\u{0605}\u{061C}\u{06DD}\u{070F}\u{0890}\u{0891}\u{08E2}\u{180E}\
+        \u{200B}\u{200C}\u{200E}\u{200F}\u{2028}\u{2029}\u{202A}\u{202E}\u{2060}\u{2064}\u{2066}\u{2069}\
+        \u{206A}\u{206F}\u{FEFF}\u{FFF9}\u{FFFB}\u{110BD}\u{110CD}\u{13430}\u{1343F}\u{1BCA0}\u{1BCA3}\
+        \u{1D173}\u{1D17A}\u{E0001}\u{E0020}\u{E007F}";
+
+    #[test]
+    fn format_characters_are_replaced() {
+        for c in FORMAT.chars() {
+            assert_eq!(printable(&format!("a{c}b")), "a\u{FFFD}b", "U+{:04X}", c as u32);
+        }
+        // Their neighbours are not format characters.
+        for c in ['\u{2027}', '\u{202F}', '\u{2065}', '\u{2070}'] {
+            assert_eq!(printable(&format!("a{c}b")), format!("a{c}b"), "U+{:04X}", c as u32);
+        }
+    }
+
+    #[test]
+    fn control_characters_are_still_replaced() {
+        assert_eq!(printable("a\u{1b}[2K\rb\u{7f}\u{85}"), "a\u{FFFD}[2K\u{FFFD}b\u{FFFD}\u{FFFD}");
+    }
+
+    #[test]
+    fn ordinary_text_shows_unchanged() {
+        for text in ["op://Private/Cloudflare API/token", "café naïve Ærø", "東京 서울", "مرحبا", "🔑 😀 ✅ ❤️ 👍🏽 🇳🇱"]
+        {
+            assert_eq!(printable(text), text);
+        }
+    }
+
+    /// A zero-width joiner builds one emoji out of several.
+    #[test]
+    fn emoji_show_unchanged() {
+        for emoji in [
+            "\u{1F469}\u{200D}\u{1F4BB}",                  // woman technologist
+            "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",         // with a skin tone
+            "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",          // rainbow flag
+            "\u{2764}\u{FE0F}\u{200D}\u{1F525}",           // heart on fire
+            "\u{1F642}\u{200D}\u{2194}\u{FE0F}",           // head shaking horizontally
+            "\u{1F408}\u{200D}\u{2B1B}",                   // black cat
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", // family
+        ] {
+            assert_eq!(printable(emoji), emoji);
+        }
+    }
+
+    /// Anywhere else it shows nothing, and could hide in an entry.
+    #[test]
+    fn zero_width_joiner_outside_emoji_is_replaced() {
+        for (text, shown) in [
+            ("to\u{200D}ken", "to\u{FFFD}ken"),
+            ("\u{200D}😀", "\u{FFFD}😀"),
+            ("😀\u{200D}", "😀\u{FFFD}"),
+            ("😀\u{200D}\u{200D}😀", "😀\u{FFFD}\u{FFFD}😀"),
+            ("a\u{200D}😀", "a\u{FFFD}😀"),
+            ("\u{200D}", "\u{FFFD}"),
+        ] {
+            assert_eq!(printable(text), shown, "{text:?}");
+        }
+    }
 }
