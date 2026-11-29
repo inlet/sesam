@@ -8,7 +8,7 @@ use sesam::protocol::{Code, Request, Response};
 use sesam::vault::{Exact, Field, File, Item, ProjectSecrets, Secret};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -114,9 +114,14 @@ impl Sandbox {
 }
 
 /// Run a command with the given bytes on its stdin and collect its output.
+/// A command may exit without reading them; its own test judges whether
+/// that is right, so a closed pipe is no failure here.
 pub fn run_with_stdin(mut cmd: Command, input: &[u8]) -> Output {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn");
-    child.stdin.take().expect("stdin").write_all(input).expect("write stdin");
+    match child.stdin.take().expect("stdin").write_all(input) {
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+        written => written.expect("write stdin"),
+    }
     child.wait_with_output().expect("wait")
 }
 

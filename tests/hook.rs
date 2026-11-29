@@ -200,6 +200,16 @@ fn bad_input_and_malformed_manifest_still_exit_0() {
 }
 
 #[test]
+fn an_unknown_hook_may_exit_before_its_input_is_written() {
+    // It never reads stdin, so it can be gone before the input is written.
+    // More input than a pipe holds makes sure it is.
+    let sb = Sandbox::new();
+    let mut cmd = sb.sesam();
+    cmd.args(["hook", "something-else"]);
+    assert_eq!(run_with_stdin(cmd, &vec![b'x'; 4 << 20]).status.code(), Some(0));
+}
+
+#[test]
 fn hook_answers_within_a_second_without_background_process() {
     let sb = Sandbox::new();
     let project = sb.project_with_manifest("bleep");
