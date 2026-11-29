@@ -362,7 +362,8 @@ fn read_settings(places: &Places) -> Result<(Option<String>, Value), String> {
 /// Unlike `canonicalize`, this also follows a link to a file not made yet.
 fn settings_file(places: &Places) -> io::Result<PathBuf> {
     let mut path = places.settings.clone();
-    // As many links as the system itself follows.
+    // A limit, as the system has one (32 on macOS, 40 on Linux), so that a
+    // loop of links ends.
     for _ in 0..40 {
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -382,9 +383,12 @@ fn settings_file(places: &Places) -> io::Result<PathBuf> {
 /// Replace the settings file in one step, keeping the mode it had. A link
 /// stays a link: the file it leads to is the one replaced.
 fn write_settings(places: &Places, settings: &Value) -> io::Result<()> {
+    let claude_dir = places.settings.parent().ok_or_else(|| io::Error::other("no settings directory"))?;
+    fs::create_dir_all(claude_dir)?;
+    // Only ~/.claude is made: a link into a folder that is gone (a moved
+    // repository) fails, rather than getting a folder of its own.
     let file = settings_file(places)?;
     let dir = file.parent().ok_or_else(|| io::Error::other("no settings directory"))?;
-    fs::create_dir_all(dir)?;
     let mut text = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     text.push('\n');
     // Next to the file itself, so that the rename stays on its file system.

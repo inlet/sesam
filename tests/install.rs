@@ -498,6 +498,46 @@ fn install_makes_the_file_a_settings_link_points_at() {
 }
 
 #[test]
+fn install_follows_a_settings_link_to_another_link() {
+    let sb = Sandbox::new();
+    let kept = sb.home.join("dotfiles/claude/settings.json");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, SETTINGS).unwrap();
+    // An absolute link to a relative one, which leads to the file.
+    let middle = sb.home.join(".config/claude-settings.json");
+    fs::create_dir_all(middle.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("../dotfiles/claude/settings.json", &middle).unwrap();
+    fs::create_dir_all(sb.home.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(&middle, settings_file(&sb)).unwrap();
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+
+    assert_eq!(fs::read_link(settings_file(&sb)).unwrap(), middle);
+    assert_eq!(fs::read_link(&middle).unwrap(), PathBuf::from("../dotfiles/claude/settings.json"));
+    let hooked: Value = serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(hooked["hooks"]["SessionStart"][1], our_entry(&sb));
+}
+
+#[test]
+fn install_does_not_make_the_folder_a_settings_link_points_into() {
+    let sb = Sandbox::new();
+    fs::create_dir_all(sb.home.join(".claude")).unwrap();
+    // The repository was moved, or is on a volume that is not mounted.
+    let gone = "../gone/claude/settings.json";
+    std::os::unix::fs::symlink(gone, settings_file(&sb)).unwrap();
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    assert_eq!(install(&opts(&sb), &mut console), 70, "{}", console.text());
+
+    let last = console.lines.last().unwrap();
+    assert!(last.starts_with("sesam: ~/.claude/settings.json could not be written: "), "{last}");
+    assert!(last.ends_with(". The link was taken out again."), "{last}");
+    assert!(!sb.home.join("gone").exists(), "the missing folder was made");
+    assert_eq!(fs::read_link(settings_file(&sb)).unwrap(), PathBuf::from(gone));
+}
+
+#[test]
 fn a_failed_check_leaves_a_settings_link_as_it_was() {
     let sb = Sandbox::new();
     let kept = settings_in_dotfiles(&sb);
