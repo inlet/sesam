@@ -330,15 +330,20 @@ fn a_damaged_approvals_file_is_left_as_it_is() {
     let sb = Sandbox::new();
     let root = sb.git_project("bleep");
     approve(&sb, &root, &[TOKEN_REF]);
+    let id = sb.project_id(&root);
+    sb.load(HOUR, fixture(&id));
     let damaged = damage(&sb);
 
     let (code, console) = forget(&sb, &root, None, &[]);
 
     assert_eq!(code, 70, "{}", console.text());
     let file = sb.paths().projects_file();
-    assert_eq!(console.lines.len(), 2, "{}", console.text());
+    assert_eq!(console.lines.len(), 3, "{}", console.text());
     let damaged_line = format!("sesam: {} is damaged: ", file.display());
     assert!(console.lines[0].starts_with(&damaged_line), "{}", console.text());
+    // The owner may have wanted the values gone now.
+    assert_eq!(console.lines[2], "Nothing was forgotten; `sesam lock` wipes everything.");
+    assert!(served(&sb, &id));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
 }
 

@@ -33,6 +33,7 @@ pub fn run(paths: &Paths, opts: &ForgetOpts, console: &mut dyn Console) -> i32 {
         Ok(store) => store,
         Err(error) => {
             say_unloadable(console, paths, &error);
+            console.say("Nothing was forgotten; `sesam lock` wipes everything.");
             return 70;
         }
     };
