@@ -352,6 +352,39 @@ fn log_shows_no_control_characters() {
     assert!(!text.contains(['\u{1b}', '\r']), "{text:?}");
 }
 
+/// Nor can a format character, such as a right-to-left override in a
+/// project name or a zero-width space in a reference, change how the line
+/// reads.
+#[test]
+fn log_shows_no_format_characters() {
+    let sb = Sandbox::new();
+    let time = log::now();
+    let event = Event {
+        time,
+        event: "request".to_string(),
+        project: Some("ok\u{202E}evil".to_string()),
+        cwd: Some("/work/ok\u{202E}evil".to_string()),
+        kind: Some("read".to_string()),
+        reference: Some("op://Private/Cloudflare API/to\u{200B}ken".to_string()),
+        reason: Some("\u{1F469}\u{200D}\u{1F4BB} run the tests\u{2028}\u{2066}hidden\u{2069}".to_string()),
+        outcome: Some("locked".to_string()),
+        ..Event::default()
+    };
+    log::append(&sb.paths(), &event);
+
+    let out = sesam(&sb, &sb.home, false, &["log", "--verbose"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{}  ok\u{FFFD}evil  request/locked  read  op://Private/Cloudflare API/to\u{FFFD}ken  \
+             \"\u{1F469}\u{200D}\u{1F4BB} run the tests\u{FFFD}\u{FFFD}hidden\u{FFFD}\"\n\
+             \x20   directory  /work/ok\u{FFFD}evil\n",
+            timefmt::date_clock(time)
+        )
+    );
+}
+
 #[test]
 fn log_shows_a_call_with_several_references_on_one_line() {
     let sb = Sandbox::new();
