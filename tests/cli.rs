@@ -4,6 +4,7 @@ mod support;
 
 use sesam::log::{self, Event, Proc};
 use sesam::timefmt;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -450,6 +451,96 @@ fn log_shows_a_call_with_several_references_on_one_line() {
         ],
         "{verbose:#?}"
     );
+}
+
+/// `sesam log | head -3` stops reading once it has its lines. The output is
+/// far longer than a pipe holds, so sesam is still writing when the reader
+/// goes away. Nobody reads any more, which is what the owner asked for: no
+/// message, no failure. The first event holds so many processes that under
+/// `--verbose` every write after the first line is one of its details.
+#[test]
+fn log_stops_quietly_when_the_reader_goes_away() {
+    let sb = Sandbox::new();
+    let paths = sb.paths();
+    let start = log::now() - 5000;
+    for number in 1..=5000 {
+        let processes = match number {
+            1 => (1..=5000).map(|pid| Proc { pid, exe: "/bin/zsh".to_string() }).collect(),
+            _ => Vec::new(),
+        };
+        let event = Event {
+            time: start + number,
+            event: "request".to_string(),
+            project: Some("bleep".to_string()),
+            kind: Some("read".to_string()),
+            reference: Some("op://Private/A/token".to_string()),
+            reason: Some(format!("line {number}")),
+            outcome: Some("served".to_string()),
+            processes,
+            ..Event::default()
+        };
+        assert!(log::append(&paths, &event));
+    }
+
+    for args in [&["log"][..], &["log", "--verbose"]] {
+        let mut child = sb
+            .sesam()
+            .current_dir(&sb.home)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start sesam log");
+        let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
+        let first: Vec<String> = (0..3)
+            .map(|_| {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read a line");
+                line
+            })
+            .collect();
+        drop(reader);
+        let out = child.wait_with_output().expect("wait for sesam log");
+
+        assert_eq!(stderr(&out), "", "{args:?}");
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        if args.len() == 1 {
+            assert!(first[0].ends_with("  \"line 1\"\n"), "{first:?}");
+            assert!(first[1].ends_with("  \"line 2\"\n"), "{first:?}");
+            assert!(first[2].ends_with("  \"line 3\"\n"), "{first:?}");
+        } else {
+            assert!(first[0].ends_with("  \"line 1\"\n"), "{first:?}");
+            assert_eq!(first[1], "    processes     1  /bin/zsh\n");
+            assert_eq!(first[2], format!("{}2  /bin/zsh\n", " ".repeat(18)));
+        }
+    }
+}
+
+/// Output that cannot be written for another reason than a reader that
+/// went away is reported, here a full disk: the owner must not take a cut
+/// off log for the whole of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn log_reports_output_it_cannot_write() {
+    let sb = Sandbox::new();
+    assert!(log::append(&sb.paths(), &Event { time: log::now(), event: "unlock".to_string(), ..Event::default() }));
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("open /dev/full");
+
+    let out = sb
+        .sesam()
+        .current_dir(&sb.home)
+        .arg("log")
+        .stdin(Stdio::null())
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run sesam log");
+
+    assert_eq!(out.status.code(), Some(70), "stderr: {}", stderr(&out));
+    let text = stderr(&out);
+    assert!(text.starts_with("sesam: ") && text.contains("No space left on device"), "{text:?}");
+    assert_eq!(text.lines().count(), 1, "{text:?}");
 }
 
 #[test]

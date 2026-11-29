@@ -131,7 +131,9 @@ Unlocked until 11:00
   gives one, the directory and the requesting processes, nearest first. The
   log file is `~/.local/state/sesam/log.jsonl`. Once it has reached 4 MB,
   `sesam unlock` renames it to `log.1.jsonl`, which replaces the one before;
-  `sesam log` shows both.
+  `sesam log` shows both. Piped into a reader that stops early, as in
+  `sesam log | head`, it stops quietly with exit code 0. Output it cannot
+  write for another reason, such as a full disk, it reports and exits with 70.
 
 The values live in the memory of a background process that `sesam unlock`
 starts and that stops by itself at the end of the unlock. sesam itself writes
