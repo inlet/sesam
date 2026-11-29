@@ -69,12 +69,12 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 /// environment and the standard streams are inherited as they are.
 pub fn hand_over(args: Vec<OsString>) -> ! {
     let Some(op) = real_op() else {
-        eprintln!("sesam: real op not found");
+        crate::output::stderr_line("sesam: real op not found");
         exit(127);
     };
     // `exec` only returns when it failed.
     let error = Command::new(&op).arg0("op").args(args).exec();
-    eprintln!("sesam: real op at {} could not be started: {error}", op.display());
+    crate::output::stderr_line(&format!("sesam: real op at {} could not be started: {error}", op.display()));
     exit(126);
 }
 

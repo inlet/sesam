@@ -131,9 +131,13 @@ Unlocked until 11:00
   gives one, the directory and the requesting processes, nearest first. The
   log file is `~/.local/state/sesam/log.jsonl`. Once it has reached 4 MB,
   `sesam unlock` renames it to `log.1.jsonl`, which replaces the one before;
-  `sesam log` shows both. Piped into a reader that stops early, as in
-  `sesam log | head`, it stops quietly with exit code 0. Output it cannot
-  write for another reason, such as a full disk, it reports and exits with 70.
+  `sesam log` shows both.
+- Piped into a reader that stops early, as in `sesam log | head`, or one
+  that is gone before anything is written, as in `sesam status | true`,
+  every command stops quietly with the exit code it would have had: 0 when
+  all went well. So does `op` in an agent session; `op run` ends as its
+  command does. Output that cannot be written for another reason, such as a
+  full disk, is reported, with exit code 70.
 
 The values live in the memory of a background process that `sesam unlock`
 starts and that stops by itself at the end of the unlock. sesam itself writes
