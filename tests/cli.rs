@@ -105,6 +105,28 @@ fn lock_is_harmless_when_nothing_is_unlocked() {
     assert_eq!(stdout(&stale), "Locked.\n");
 }
 
+#[test]
+fn lock_refuses_in_agent_session_but_needs_no_terminal() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+
+    // An agent, by mistake or told so by what it read, would end every
+    // session's access.
+    let inside = sesam(&sb, &project, true, &["lock"]);
+    assert_eq!(inside.status.code(), Some(64));
+    assert_eq!(stdout(&inside), "");
+    assert_eq!(stderr(&inside), "sesam: lock must be run by the owner, outside an agent session.\n");
+    assert_eq!(sesam(&sb, &project, true, &["check"]).status.code(), Some(0));
+
+    // The owner may lock from a script, a shortcut or when the screen
+    // locks: stdin is not a terminal here.
+    let owner = sesam(&sb, &project, false, &["lock"]);
+    assert_eq!(owner.status.code(), Some(0), "stderr: {}", stderr(&owner));
+    assert_eq!(stdout(&owner), "Locked.\n");
+    sleep(Duration::from_millis(300));
+    assert_eq!(sesam(&sb, &project, true, &["check"]).status.code(), Some(69));
+}
+
 /// What a stand-in background process does with each request it takes.
 #[derive(Clone, Copy, Debug)]
 enum NoConfirmation {
