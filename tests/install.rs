@@ -3,12 +3,12 @@
 
 mod support;
 
+use serde_json::{json, Value};
 use sesam::install::{
     add_hook, hook_command, install, remove_hook, uninstall, uwsm_runs_the_session, InstallOpts, UWSM_DROPIN,
 };
 use sesam::paths::Paths;
 use sesam::protocol::{Code, Request};
-use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
@@ -43,11 +43,7 @@ fn opts(sb: &Sandbox) -> InstallOpts {
 /// As on Omarchy: the real op's directory before ~/.local/bin, and uwsm.
 fn omarchy_opts(sb: &Sandbox) -> InstallOpts {
     let bin = sb.home.join(".local/bin");
-    InstallOpts {
-        path: Some(format!("{}:{}", sb.realbin.display(), bin.display()).into()),
-        uwsm: true,
-        ..opts(sb)
-    }
+    InstallOpts { path: Some(format!("{}:{}", sb.realbin.display(), bin.display()).into()), uwsm: true, ..opts(sb) }
 }
 
 /// sesam's own `op`, where Omarchy's PATH does not reach ~/.local/bin first.
@@ -127,7 +123,10 @@ fn add_hook_keeps_other_settings_and_their_order() {
     // Starting from nothing works too.
     let mut empty = json!({});
     assert!(add_hook(&mut empty, "x hook session-start"));
-    assert_eq!(empty, json!({ "hooks": { "SessionStart": [{ "hooks": [{ "type": "command", "command": "x hook session-start" }] }] } }));
+    assert_eq!(
+        empty,
+        json!({ "hooks": { "SessionStart": [{ "hooks": [{ "type": "command", "command": "x hook session-start" }] }] } })
+    );
 }
 
 #[test]
@@ -174,8 +173,16 @@ fn install_creates_binary_link_hook_and_backup() {
     let text = console.text();
     assert!(text.starts_with("sesam will:\n  copy  "), "{text}");
     assert!(text.contains("\n  link  ~/.local/bin/op to sesam\n"), "{text}");
-    assert!(text.contains("\n  add   a SessionStart hook to ~/.claude/settings.json (copy kept as settings.json.sesam-backup)\n"), "{text}");
-    assert!(text.contains(&format!("Outside an agent session it hands over to {}.", sb.realbin.join("op").display())), "{text}");
+    assert!(
+        text.contains(
+            "\n  add   a SessionStart hook to ~/.claude/settings.json (copy kept as settings.json.sesam-backup)\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Outside an agent session it hands over to {}.", sb.realbin.join("op").display())),
+        "{text}"
+    );
     assert_eq!(console.questions, ["Proceed? [y/n]"]);
 
     // Installing again is harmless and does not add a second hook.
@@ -611,10 +618,7 @@ fn sesams_op_in_its_own_directory_answers_agents() {
     let project = sb.project_with_manifest("p");
 
     let mut cmd = sb.command(own_op(&sb));
-    cmd.args(["read", support::TOKEN_REF])
-        .current_dir(&project)
-        .env("CLAUDECODE", "1")
-        .env("SESAM_REASON", "test");
+    cmd.args(["read", support::TOKEN_REF]).current_dir(&project).env("CLAUDECODE", "1").env("SESAM_REASON", "test");
     let out = cmd.output().unwrap();
 
     assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));

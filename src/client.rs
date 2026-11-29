@@ -41,10 +41,7 @@ pub fn request(paths: &Paths, request: &Request) -> Result<Response, Code> {
 pub fn lock(paths: &Paths) -> bool {
     match UnixStream::connect(paths.socket()) {
         Ok(stream) => exchange(stream, &Request::Lock) == Some(Response::Ok),
-        Err(error) => matches!(
-            error.kind(),
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused
-        ),
+        Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused),
     }
 }
 
@@ -72,9 +69,8 @@ struct UnlockState {
 /// out, say so; in every other case (never unlocked, locked, crashed,
 /// rebooted) it is simply locked.
 fn why_nobody_answers(paths: &Paths) -> Code {
-    let state = std::fs::read(paths.state_file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<UnlockState>(&bytes).ok());
+    let state =
+        std::fs::read(paths.state_file()).ok().and_then(|bytes| serde_json::from_slice::<UnlockState>(&bytes).ok());
     match state {
         Some(state) if state.expires_at <= log::now() => Code::Expired,
         _ => Code::Locked,

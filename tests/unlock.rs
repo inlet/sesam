@@ -206,7 +206,10 @@ fn refused_request_reason_is_shown_with_the_new_entry() {
     };
     let paths = sb.paths();
     log::append(&paths, &refusal(10, "op://Private/App Store Connect/username", "an older try", "bleep"));
-    log::append(&paths, &refusal(20, "op://private/app store connect/AuthKey_ABC.p8", "TestFlight upload of build 42", "bleep"));
+    log::append(
+        &paths,
+        &refusal(20, "op://private/app store connect/AuthKey_ABC.p8", "TestFlight upload of build 42", "bleep"),
+    );
     log::append(&paths, &refusal(30, "op://Private/App Store Connect/username", "another project", "other"));
     log::append(&paths, &refusal(40, "op://Private/Cloudflare API/other", "a different field", "bleep"));
 
@@ -322,7 +325,8 @@ fn an_unreadable_entry_is_reported_and_the_rest_is_unlocked() {
     let (code, console) = unlock(&sb, &root, &[true]);
 
     assert_eq!(code, 0, "{}", console.text());
-    let problem = console.lines.iter().find(|line| line.starts_with("  ! op://Private/Renamed item/key could not be read: "));
+    let problem =
+        console.lines.iter().find(|line| line.starts_with("  ! op://Private/Renamed item/key could not be read: "));
     assert!(problem.is_some(), "{}", console.text());
     assert!(is_unlocked_line(console.lines.last().unwrap()));
     assert!(served(&sb, &root, TOKEN_REF));
@@ -373,11 +377,8 @@ fn control_characters_cannot_disguise_what_is_approved() {
     // An entry that tries to rewrite the line the owner reads.
     let sneaky = "op://Private/App Store Connect\u{1b}[2K\rop://Private/Harmless/x";
     std::fs::create_dir_all(root.join(".agents")).unwrap();
-    std::fs::write(
-        root.join(".agents/vault.json"),
-        serde_json::json!({ "secrets": [TOKEN_REF, sneaky] }).to_string(),
-    )
-    .unwrap();
+    std::fs::write(root.join(".agents/vault.json"), serde_json::json!({ "secrets": [TOKEN_REF, sneaky] }).to_string())
+        .unwrap();
     log::append(
         &sb.paths(),
         &Event {
@@ -398,8 +399,16 @@ fn control_characters_cannot_disguise_what_is_approved() {
         assert!(!line.chars().any(char::is_control), "a control character reached the terminal: {line:?}");
     }
     assert_eq!(console.lines[0], "bleep  1 secret, 1 new:");
-    assert!(console.lines.iter().any(|line| line.starts_with("  ! op://Private/App Store Connect")), "{}", console.text());
-    assert!(console.lines.iter().any(|line| line.starts_with("    asked by an agent: \"a reason")), "{}", console.text());
+    assert!(
+        console.lines.iter().any(|line| line.starts_with("  ! op://Private/App Store Connect")),
+        "{}",
+        console.text()
+    );
+    assert!(
+        console.lines.iter().any(|line| line.starts_with("    asked by an agent: \"a reason")),
+        "{}",
+        console.text()
+    );
     assert_eq!(approved(&sb, &root), [TOKEN_REF]);
 }
 
@@ -469,8 +478,7 @@ fn a_large_log_is_set_aside_and_its_requests_still_count() {
     assert_eq!(old.lines().count(), 1);
     assert!(old.len() as u64 > log::ROTATE_AT);
     let current = std::fs::read_to_string(paths.log_file()).unwrap();
-    let events: Vec<String> =
-        current.lines().map(|line| serde_json::from_str::<Event>(line).unwrap().event).collect();
+    let events: Vec<String> = current.lines().map(|line| serde_json::from_str::<Event>(line).unwrap().event).collect();
     assert_eq!(events, ["approve", "approve", "unlock"]);
 }
 

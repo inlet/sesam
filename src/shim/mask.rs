@@ -51,8 +51,8 @@ impl Masker {
         let mut at = 0;
         while at < data.len() {
             let rest = &data[at..];
-            let may_grow = !at_end
-                && self.secrets.iter().any(|secret| rest.len() < secret.len() && secret.starts_with(rest));
+            let may_grow =
+                !at_end && self.secrets.iter().any(|secret| rest.len() < secret.len() && secret.starts_with(rest));
             if may_grow {
                 break;
             }
@@ -87,10 +87,7 @@ mod tests {
 
     #[test]
     fn replaces_a_value_in_the_middle() {
-        assert_eq!(
-            mask(&[b"s3cretvalue"], &[b"token=s3cretvalue; done"]),
-            b"token=<concealed by sesam>; done"
-        );
+        assert_eq!(mask(&[b"s3cretvalue"], &[b"token=s3cretvalue; done"]), b"token=<concealed by sesam>; done");
         assert_eq!(
             mask(&[b"s3cretvalue", b"other-one"], &[b"s3cretvalueother-ones3cretvalue"]),
             [CONCEALED, CONCEALED, CONCEALED].concat()

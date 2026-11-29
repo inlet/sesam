@@ -59,4 +59,3 @@ pub fn read(ctx: &Context, args: &[OsString]) -> i32 {
         Err(error) => refuse(Code::Internal, None, Some(&format!("the value could not be written: {error}"))),
     }
 }
-

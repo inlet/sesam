@@ -11,11 +11,7 @@ use std::path::{Path, PathBuf};
 use support::{fixture, write_manifest, Sandbox, ScriptedConsole, APP_STORE_ENTRY, HOUR, TOKEN_REF};
 
 fn opts(cwd: &Path, project: Option<&str>) -> sesam::forget::ForgetOpts {
-    sesam::forget::ForgetOpts {
-        in_agent_session: false,
-        cwd: cwd.to_path_buf(),
-        project: project.map(str::to_string),
-    }
+    sesam::forget::ForgetOpts { in_agent_session: false, cwd: cwd.to_path_buf(), project: project.map(str::to_string) }
 }
 
 fn forget(sb: &Sandbox, cwd: &Path, project: Option<&str>, answers: &[bool]) -> (i32, ScriptedConsole) {

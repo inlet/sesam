@@ -211,7 +211,8 @@ fn child_keeps_running_after_lock() {
     let project = sb.loaded_project("bleep");
     write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
 
-    let mut cmd = op_run(&sb, &project, &["--env-file=.env", "--", "sh", "-c", "read line; printf 'still have %s' \"$TOKEN\""]);
+    let mut cmd =
+        op_run(&sb, &project, &["--env-file=.env", "--", "sh", "-c", "read line; printf 'still have %s' \"$TOKEN\""]);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().unwrap();
     std::thread::sleep(Duration::from_millis(400));

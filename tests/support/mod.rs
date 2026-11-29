@@ -43,10 +43,7 @@ impl Sandbox {
         QUIET.call_once(|| std::env::set_var("SESAM_NOTIFY_CMD", "/usr/bin/true"));
 
         // Under /tmp with a short name: a Unix socket path must stay under 104 bytes.
-        let dir = tempfile::Builder::new()
-            .prefix("sesam")
-            .tempdir_in("/tmp")
-            .expect("temp dir");
+        let dir = tempfile::Builder::new().prefix("sesam").tempdir_in("/tmp").expect("temp dir");
         let root = dir.path().canonicalize().expect("canonical temp dir");
         let home = root.join("home");
         let sesam_home = root.join("s");
@@ -118,12 +115,7 @@ impl Sandbox {
 
 /// Run a command with the given bytes on its stdin and collect its output.
 pub fn run_with_stdin(mut cmd: Command, input: &[u8]) -> Output {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn");
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn");
     child.stdin.take().expect("stdin").write_all(input).expect("write stdin");
     child.wait_with_output().expect("wait")
 }
@@ -149,12 +141,7 @@ pub fn git(dir: &std::path::Path, args: &[&str]) {
         .args(args)
         .output()
         .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
 }
 
 /// Write `.agents/vault.json` with these entries into a checkout.
@@ -170,8 +157,7 @@ pub fn write_old_manifest(checkout: &std::path::Path, entries: &[&str]) {
 fn write_manifest_at(dir: &std::path::Path, entries: &[&str]) {
     fs::create_dir_all(dir).expect("manifest dir");
     let list: Vec<String> = entries.iter().map(|e| format!("{e:?}")).collect();
-    fs::write(dir.join("vault.json"), format!("{{\"secrets\": [{}]}}\n", list.join(", ")))
-        .expect("write manifest");
+    fs::write(dir.join("vault.json"), format!("{{\"secrets\": [{}]}}\n", list.join(", "))).expect("write manifest");
 }
 
 impl Sandbox {
@@ -231,8 +217,7 @@ impl Sandbox {
             // never put a real banner on the owner's screen.
             self.start_daemon(&[("SESAM_NOTIFY_CMD", std::ffi::OsStr::new("/usr/bin/true"))]);
         }
-        sesam::daemon::spawn_detached(&paths, std::path::Path::new(SESAM_BIN))
-            .expect("start the background process");
+        sesam::daemon::spawn_detached(&paths, std::path::Path::new(SESAM_BIN)).expect("start the background process");
         let expires_at = sesam::log::now() + expires_in.as_secs();
         let answer = sesam::client::request(&paths, &Request::Load { expires_at, projects });
         assert_eq!(answer, Ok(Response::Ok));

@@ -111,9 +111,10 @@ pub fn hook_command(home: &Path) -> String {
 }
 
 fn runs(entry: &Value, command: &str) -> bool {
-    entry.get("hooks").and_then(Value::as_array).is_some_and(|hooks| {
-        hooks.iter().any(|hook| hook.get("command").and_then(Value::as_str) == Some(command))
-    })
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hooks| hooks.iter().any(|hook| hook.get("command").and_then(Value::as_str) == Some(command)))
 }
 
 fn hook_present(settings: &Value, command: &str) -> bool {

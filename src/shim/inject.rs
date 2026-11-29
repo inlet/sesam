@@ -201,10 +201,10 @@ mod tests {
 
     #[test]
     fn things_that_only_look_alike_are_left_alone() {
-        assert_eq!(found(b"{{ not one }} op:/almost {{ op://open/but/never-closed"), [(
-            "op://open/but/never-closed".to_string(),
-            "op://open/but/never-closed".to_string()
-        )]);
+        assert_eq!(
+            found(b"{{ not one }} op:/almost {{ op://open/but/never-closed"),
+            [("op://open/but/never-closed".to_string(), "op://open/but/never-closed".to_string())]
+        );
         assert_eq!(found(b"plain text"), []);
     }
 }

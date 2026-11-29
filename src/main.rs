@@ -4,10 +4,7 @@ use std::process::exit;
 
 fn main() {
     let mut args: Vec<OsString> = std::env::args_os().collect();
-    let called_as_op = args
-        .first()
-        .and_then(|name| Path::new(name).file_name())
-        .is_some_and(|name| name == "op");
+    let called_as_op = args.first().and_then(|name| Path::new(name).file_name()).is_some_and(|name| name == "op");
     if !args.is_empty() {
         args.remove(0);
     }

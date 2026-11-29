@@ -51,7 +51,8 @@ fn unlocked_project_gets_the_full_text_with_the_time() {
 
     let text = lines(&sb, &project);
 
-    let time = text[0].strip_prefix("sesam: secrets for bleep are UNLOCKED until ").and_then(|rest| rest.strip_suffix('.'));
+    let time =
+        text[0].strip_prefix("sesam: secrets for bleep are UNLOCKED until ").and_then(|rest| rest.strip_suffix('.'));
     assert!(time.is_some_and(|time| time.len() == 5 && time.as_bytes()[2] == b':'), "{}", text[0]);
     assert_eq!(text[1], format!("Approved: {FOUR_ENTRIES}"));
     assert_eq!(text[2..], HOW_TO);

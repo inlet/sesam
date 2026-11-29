@@ -90,13 +90,7 @@ impl Reference {
             return Err(RefError::MissingField);
         }
         let rest = if parts.len() > 2 { Some(parts[2..].join("/")) } else { None };
-        Ok(Reference {
-            raw: raw.to_string(),
-            vault: parts[0].to_string(),
-            item: parts[1].to_string(),
-            rest,
-            query,
-        })
+        Ok(Reference { raw: raw.to_string(), vault: parts[0].to_string(), item: parts[1].to_string(), rest, query })
     }
 
     pub fn is_whole_item(&self) -> bool {

@@ -190,11 +190,13 @@ fn item_get_prints_id_and_vault_only() {
         "id": "itm2", "title": "App Store Connect", "vault": { "id": "vlt1", "name": "Private" }
     });
 
-    let by_title = op(&sb, &project, Some("build a reference"), &["item", "get", "App Store Connect", "--format", "json"]);
+    let by_title =
+        op(&sb, &project, Some("build a reference"), &["item", "get", "App Store Connect", "--format", "json"]);
     assert_eq!(by_title.status.code(), Some(0), "stderr: {}", stderr(&by_title));
     assert_eq!(serde_json::from_str::<serde_json::Value>(&stdout(&by_title)).unwrap(), expected);
 
-    let by_id = op(&sb, &project, Some("build a reference"), &["item", "get", "itm2", "--vault", "Private", "--format=json"]);
+    let by_id =
+        op(&sb, &project, Some("build a reference"), &["item", "get", "itm2", "--vault", "Private", "--format=json"]);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&stdout(&by_id)).unwrap(), expected);
 
     let unknown = op(&sb, &project, Some("build a reference"), &["item", "get", "Nope", "--format", "json"]);
@@ -227,10 +229,7 @@ fn other_commands_exit_64_and_name_what_is_available() {
     }
 
     let whoami = op(&sb, &project, Some("try"), &["whoami"]);
-    assert_eq!(
-        stderr(&whoami),
-        format!("sesam: unsupported: 'op whoami' is not available to agents. {AVAILABLE}\n")
-    );
+    assert_eq!(stderr(&whoami), format!("sesam: unsupported: 'op whoami' is not available to agents. {AVAILABLE}\n"));
     // Arguments are never echoed back: they could hold a value.
     let edit = op(&sb, &project, Some("try"), &["item", "edit", "itm2", "password=hunter2"]);
     assert!(!stderr(&edit).contains("hunter2"));

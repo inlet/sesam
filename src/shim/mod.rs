@@ -51,9 +51,8 @@ impl Context {
         // marked itself (SESAM_AGENT), is an agent's command.
         let set = |name: &str| env::var_os(name).is_some_and(|v| !v.is_empty());
         let agent = crate::Agent::from_env();
-        let started_by_claude = agent == Some(crate::Agent::ClaudeCode)
-            && !set("CLAUDE_CODE_CHILD_SESSION")
-            && !set("SESAM_AGENT");
+        let started_by_claude =
+            agent == Some(crate::Agent::ClaudeCode) && !set("CLAUDE_CODE_CHILD_SESSION") && !set("SESAM_AGENT");
         let from_shell = !started_by_claude;
         Context {
             paths: Paths::from_env(),
@@ -175,12 +174,8 @@ pub fn resolve(ctx: &Context, kind: &str, refs: &[String]) -> Result<Vec<Secret>
 pub fn refuse(code: Code, reference: Option<&str>, detail: Option<&str>) -> i32 {
     let reference = reference.unwrap_or("that reference");
     let text = match code {
-        Code::Locked => {
-            "no secrets are unlocked. Do not wait or retry; the owner must run 'sesam unlock'.".to_string()
-        }
-        Code::Expired => {
-            "the unlock has ended. Do not wait or retry; the owner must run 'sesam unlock'.".to_string()
-        }
+        Code::Locked => "no secrets are unlocked. Do not wait or retry; the owner must run 'sesam unlock'.".to_string(),
+        Code::Expired => "the unlock has ended. Do not wait or retry; the owner must run 'sesam unlock'.".to_string(),
         Code::NotApproved => format!(
             "{reference} is not approved for this project. Add it to {MANIFEST_PATH}; \
              the owner approves it at the next 'sesam unlock'."
@@ -268,7 +263,9 @@ fn without_global_flags(args: Vec<OsString>) -> Vec<OsString> {
 fn command_words(args: &[OsString]) -> String {
     args.iter()
         .map_while(|arg| arg.to_str())
-        .take_while(|arg| !arg.is_empty() && arg.chars().all(|c| c.is_ascii_lowercase() || c == '-') && !arg.starts_with('-'))
+        .take_while(|arg| {
+            !arg.is_empty() && arg.chars().all(|c| c.is_ascii_lowercase() || c == '-') && !arg.starts_with('-')
+        })
         .take(2)
         .collect::<Vec<_>>()
         .join(" ")
