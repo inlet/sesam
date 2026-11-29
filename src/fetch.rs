@@ -162,13 +162,12 @@ impl Reader<'_> {
         if let Some(known) = self.items.get(&key) {
             return known.clone();
         }
-        let read = self
-            .run(&["item", "get", item, "--vault", vault, "--format", "json", "--reveal"])
-            .and_then(|json| {
-                serde_json::from_slice::<RawItem>(&json)
-                    .map(Rc::new)
-                    .map_err(|error| format!("op's answer for this item was not understood: {error}"))
-            });
+        let args = ["item", "get", item, "--vault", vault, "--format", "json", "--reveal"];
+        let read = self.run(&args).and_then(|json| {
+            serde_json::from_slice::<RawItem>(&json)
+                .map(Rc::new)
+                .map_err(|error| format!("op's answer for this item was not understood: {error}"))
+        });
         self.items.insert(key, read.clone());
         read
     }

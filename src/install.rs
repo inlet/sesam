@@ -534,11 +534,8 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
         if let Err(error) = written {
             // It was not there before, so a half-written one goes too.
             let _ = fs::remove_file(&places.dropin);
-            let removed = made.take_out();
-            console.say(&format!(
-                "sesam: ~/.config/uwsm/env.d/50-sesam could not be written: {error}.{}",
-                taken_out(&removed)
-            ));
+            let removed = taken_out(&made.take_out());
+            console.say(&format!("sesam: ~/.config/uwsm/env.d/50-sesam could not be written: {error}.{removed}"));
             return 70;
         }
         made.dropin = Some(places.dropin.clone());
@@ -552,11 +549,8 @@ pub fn install(opts: &InstallOpts, console: &mut dyn Console) -> i32 {
             write_settings(&places, &settings)
         })();
         if let Err(error) = written {
-            let removed = made.take_out();
-            console.say(&format!(
-                "sesam: ~/.claude/settings.json could not be written: {error}.{}",
-                taken_out(&removed)
-            ));
+            let removed = taken_out(&made.take_out());
+            console.say(&format!("sesam: ~/.claude/settings.json could not be written: {error}.{removed}"));
             return 70;
         }
     }
