@@ -23,7 +23,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rust 1.84, the oldest sesam builds on
         run: |
           rustup toolchain install 1.84 --profile minimal --component clippy --component rustfmt
