@@ -11,7 +11,7 @@ use crate::timefmt;
 use crate::unlock::{self, Console, UnlockOpts};
 use lexopt::prelude::*;
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
@@ -313,7 +313,24 @@ fn show_log(mut parser: lexopt::Parser) -> i32 {
     }
 
     let events = log::read(&Paths::from_env());
-    for event in log::select(&events, &filter) {
+    match write_log(&mut std::io::stdout().lock(), &events, &filter, verbose) {
+        Ok(()) => 0,
+        // `sesam log | head` stops reading once it has its lines: that is
+        // what the owner asked for, not a failure. Rust ignores SIGPIPE, so
+        // the write fails instead of ending the process. It stays ignored
+        // for the whole program: `sesam daemon` must outlive a client that
+        // hangs up.
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => 0,
+        Err(error) => {
+            eprintln!("sesam: the log could not be written: {error}");
+            70
+        }
+    }
+}
+
+/// The lines of `sesam log`, up to the first one that cannot be written.
+fn write_log(out: &mut impl Write, events: &[log::Event], filter: &Filter, verbose: bool) -> std::io::Result<()> {
+    for event in log::select(events, filter) {
         let mut parts = vec![timefmt::date_clock(event.time), event.project.clone().unwrap_or_else(|| "-".to_string())];
         parts.push(match &event.outcome {
             Some(outcome) => format!("{}/{outcome}", event.event),
@@ -332,14 +349,14 @@ fn show_log(mut parser: lexopt::Parser) -> i32 {
         }
         // An agent writes the reason, and more. It must not be able to
         // rewrite the lines of the record the owner reads.
-        println!("{}", unlock::printable(&parts.join("  ")));
+        writeln!(out, "{}", unlock::printable(&parts.join("  ")))?;
         if verbose {
             for line in details(event) {
-                println!("{}", unlock::printable(&line));
+                writeln!(out, "{}", unlock::printable(&line))?;
             }
         }
     }
-    0
+    out.flush()
 }
 
 /// For `sesam log --verbose`: one indented line for each of the agent, the
