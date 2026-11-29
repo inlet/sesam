@@ -7,6 +7,7 @@ use sesam::log::{self, Event};
 use sesam::protocol::Request;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -82,6 +83,43 @@ fn env_file_references_reach_the_command() {
     let out = output(op_run(&sb, &project, &["--env-file=.env", "--no-masking", "--", "sh", "-c", script]));
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "tok-123|hello|patrick");
+}
+
+#[test]
+fn an_earlier_background_process_gets_one_record_per_reference() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes to a read-only file; run the suite as a user
+    }
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    // The command may reach the socket but not write the log, as in Codex's
+    // sandbox with network access, so it hands its line to the background
+    // process. That process still runs an earlier build.
+    let paths = sb.paths();
+    fs::create_dir_all(&paths.state_dir).unwrap();
+    fs::write(paths.log_file(), "").unwrap();
+    fs::set_permissions(paths.log_file(), fs::Permissions::from_mode(0o400)).unwrap();
+    let taken = sb.background_process_of_an_earlier_build();
+
+    let out = output(op_run(&sb, &project, &["--env-file=.env", "--", "true"]));
+    assert_eq!(out.status.code(), Some(69), "stderr: {}", stderr(&out));
+
+    let requests: Vec<serde_json::Value> = taken.try_iter().collect();
+    let ops: Vec<&str> = requests.iter().map(|request| request["op"].as_str().unwrap_or("?")).collect();
+    assert_eq!(ops, ["resolve", "record_call", "record", "record"], "{requests:?}");
+    assert_eq!(requests[1]["event"]["references"], serde_json::json!([TOKEN_REF, USER_REF]));
+    // What that build writes in full: one line per reference.
+    for (request, reference) in requests[2..].iter().zip([TOKEN_REF, USER_REF]) {
+        let event = &request["event"];
+        assert_eq!(event["reference"], reference, "{request}");
+        assert!(event.get("references").is_none(), "{request}");
+        assert_eq!(event["outcome"], "locked", "{request}");
+        assert_eq!(event["reason"], "run the command", "{request}");
+    }
+    // Leave nothing for the sandbox to lock when it is dropped.
+    fs::remove_file(paths.socket()).unwrap();
 }
 
 #[test]
@@ -293,4 +331,32 @@ fn forms_that_are_not_answered_are_refused() {
     let missing = output(op_run(&sb, &project, &["--env-file=nope.env", "--", "true"]));
     assert_eq!(missing.status.code(), Some(70));
     assert!(stderr(&missing).contains("nope.env"));
+}
+
+/// Codex with network access: the socket is reachable, but the command may
+/// not write outside the workspace. `sandbox-exec` is macOS's own.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sandboxed_call_with_several_references_is_logged_whole() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, &format!("TOKEN={TOKEN_REF}\nUSER_NAME={USER_REF}\n"));
+    let state_dir = sb.paths().state_dir;
+    let no_writes = format!("(version 1)(allow default)(deny file-write* (subpath {:?}))", state_dir.to_str().unwrap());
+
+    let mut cmd = sb.command("/usr/bin/sandbox-exec");
+    cmd.args(["-p", &no_writes])
+        .arg(sb.bin.join("op"))
+        .args(["run", "--env-file=.env", "--", "true"])
+        .current_dir(&project)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .env("SESAM_REASON", "deploy");
+    let out = output(cmd);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+
+    let logged = requests(&sb);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].outcome.as_deref(), Some("served"));
+    assert_eq!(logged[0].agent.as_deref(), Some("Codex"));
+    assert_eq!(logged[0].references, [TOKEN_REF, USER_REF]);
 }

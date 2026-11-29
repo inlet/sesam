@@ -286,6 +286,37 @@ impl Sandbox {
         });
     }
 
+    /// Put a stand-in on the sandbox's socket for a background process of
+    /// an earlier build, and return every request it takes. It refuses
+    /// `resolve` as locked and confirms `record`. Every other request it
+    /// hangs up on, as such a build does on a request it cannot parse.
+    pub fn background_process_of_an_earlier_build(&self) -> std::sync::mpsc::Receiver<serde_json::Value> {
+        let socket = self.paths().socket();
+        fs::create_dir_all(&self.paths().state_dir).expect("state dir");
+        let _ = fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).expect("bind the stand-in");
+        let (taken, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                let reply = match request["op"].as_str() {
+                    Some("resolve") => Some(Response::Refused { code: Code::Locked, reference: None }),
+                    Some("record") => Some(Response::Ok),
+                    _ => None,
+                };
+                let _ = taken.send(request);
+                if let Some(reply) = reply {
+                    let mut reply = serde_json::to_vec(&reply).expect("reply");
+                    reply.push(b'\n');
+                    let _ = stream.write_all(&reply);
+                }
+            }
+        });
+        requests
+    }
+
     /// A socket that nobody listens on any more, as a crash leaves it.
     pub fn stale_socket(&self) {
         let socket = self.paths().socket();

@@ -137,8 +137,26 @@ impl Context {
         // In a sandbox that keeps this command out of sesam's folder, the
         // background process writes the line instead.
         if !log::append(&self.paths, &event) {
-            let _ = client::request(&self.paths, &Request::Record { event });
+            record_through_background_process(&self.paths, event);
         }
+    }
+}
+
+/// Hand a request event to the background process to write. One that
+/// names several references goes as `RecordCall`. A background process of
+/// an earlier build, which runs until its unlock ends, hangs up on that;
+/// it then gets one `Record` per reference, the lines it writes in full.
+fn record_through_background_process(paths: &Paths, event: Event) {
+    if event.references.is_empty() {
+        let _ = client::request(paths, &Request::Record { event });
+        return;
+    }
+    if client::request(paths, &Request::RecordCall { event: event.clone() }) == Ok(Response::Ok) {
+        return;
+    }
+    for reference in &event.references {
+        let one = Event { reference: Some(reference.clone()), references: Vec::new(), ..event.clone() };
+        let _ = client::request(paths, &Request::Record { event: one });
     }
 }
 

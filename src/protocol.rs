@@ -24,6 +24,10 @@ pub enum Request {
     /// Write a request event to the log for a client that may not write
     /// the log itself, such as a command in Codex's sandbox.
     Record { event: crate::log::Event },
+    /// The same for a request that names several references. A background
+    /// process of an earlier build does not know it and hangs up, where its
+    /// `Record` would write the line without them.
+    RecordCall { event: crate::log::Event },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
