@@ -401,6 +401,22 @@ fn log_shows_a_call_with_several_references_on_one_line() {
         "{}",
         refused[0]
     );
+
+    // `--verbose` lists every reference of a call that asked for several.
+    let verbose = lines(&["log", "--verbose", "--refused"]);
+    assert_eq!(verbose[0], refused[0]);
+    assert_eq!(verbose[1..], ["    asked for  op://Private/A/token", "               op://Private/B/token"]);
+    let verbose = lines(&["log", "--verbose"]);
+    assert_eq!(verbose.len(), 3 + 3 + 2, "{verbose:#?}");
+    assert_eq!(
+        verbose[2..5],
+        [
+            "    asked for  op://Private/A/token",
+            "               op://Private/B/token",
+            "               op://Private/C/token"
+        ],
+        "{verbose:#?}"
+    );
 }
 
 #[test]
