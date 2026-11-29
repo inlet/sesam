@@ -810,6 +810,39 @@ fn uninstall_keeps_the_program_while_the_hook_cannot_be_removed() {
 }
 
 #[test]
+fn uninstall_keeps_the_program_while_the_settings_cannot_be_read() {
+    // A hand edit gone wrong: settings that are no longer JSON may still hold
+    // the hook, which runs ~/.local/bin/sesam again once the file is mended.
+    let sb = Sandbox::new();
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(install(&opts(&sb), &mut console), 0, "{}", console.text());
+    let installed = fs::read_to_string(settings_file(&sb)).unwrap();
+    write_settings(&sb, &installed.replacen('{', "{\n  // my own note", 1));
+    let mut console = ScriptedConsole::answering(&[true]);
+
+    let code = uninstall(&sb.home, false, &mut console);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert!(sb.home.join(".local/bin/sesam").exists(), "the program the hook may run was removed");
+    let text = console.text();
+    assert!(
+        text.contains(
+            "\n  keep    ~/.local/bin/sesam, which the hook may still run: ~/.claude/settings.json is not valid JSON ("
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("remove  ~/.local/bin/sesam"), "{text}");
+    assert!(fs::symlink_metadata(sb.home.join(".local/bin/op")).is_err(), "the link was left behind");
+
+    // Once the settings are mended, uninstall finishes the job.
+    write_settings(&sb, &installed);
+    let mut console = ScriptedConsole::answering(&[true]);
+    assert_eq!(uninstall(&sb.home, false, &mut console), 0, "{}", console.text());
+    assert!(nothing_installed(&sb));
+    assert_eq!(settings(&sb), json!({}));
+}
+
+#[test]
 fn uninstall_on_omarchy_removes_link_dropin_and_directory() {
     let sb = Sandbox::new();
     let env_d = sb.home.join(".config/uwsm/env.d");
