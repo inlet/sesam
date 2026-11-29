@@ -1,0 +1,56 @@
+name: release-plz
+
+# On every push to main: keep the release pull request up to date, and
+# release when that pull request is merged. Linux is enough: release-plz only
+# reads the history and Cargo's files. See release-plz.toml.
+on:
+  push:
+    branches: [main]
+
+# Each job asks for what it needs.
+permissions: {}
+
+jobs:
+  # Tags vX.Y.Z and makes the GitHub Release when the push merged the
+  # release pull request; does nothing otherwise. No concurrency group: a
+  # pending run cancelled by a newer push would skip a release.
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the tag, make the GitHub Release
+      pull-requests: read # see whether the commit merged the release pull request
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rust, for the cargo commands release-plz runs
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148, runs release-plz 0.4.3
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Opens or updates the release pull request: the next version and the
+  # changelog since the last tag. One run at a time; a newer push waits.
+  release-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the release branch
+      pull-requests: write # open and update the release pull request
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rust, for the cargo commands release-plz runs
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148, runs release-plz 0.4.3
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
