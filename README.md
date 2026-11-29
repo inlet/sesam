@@ -151,6 +151,12 @@ system's authentication, your password or fingerprint. The notification before
 an unlock ends needs `notify-send` (`libnotify-bin` on Debian and Ubuntu);
 without it there is none.
 
+The commands below build the commit you have checked out, after a fresh clone
+the newest on main. To build a release, first check out its tag, as in
+`git checkout v0.2.0` (`git tag` lists them). `sesam --version` names the
+version and the commit it was built from, as in `sesam 0.2.0 (560649b)`, with
+`-dirty` after the hash when the sources had uncommitted changes.
+
 ```sh
 cargo build --release
 target/release/sesam install
@@ -333,6 +339,16 @@ OpenCode, Grok and pi. Windows is not supported yet.
 - sesam uses the 1Password account that `op` picks by default.
 - On Omarchy an agent in an SSH session reaches the real `op`: the drop-in only
   reaches the desktop session.
+
+## Versions and releases
+
+The version follows the commits, which use
+[Conventional Commits](https://www.conventionalcommits.org): below 1.0 a
+`feat` or a breaking change raises the minor version, a `fix` or any other
+change the patch version. On every push to main, [release-plz](https://release-plz.dev) keeps a
+release pull request open with the next version and the new entries of
+`CHANGELOG.md`. Merging that pull request is the release: it tags `vX.Y.Z` and
+publishes a GitHub Release with those entries. Nothing goes to crates.io.
 
 ## License
 

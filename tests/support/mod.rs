@@ -153,18 +153,31 @@ pub fn stderr(out: &Output) -> String {
 
 /// Run git hermetically: no global or system config, no signing.
 pub fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = Command::new("git")
-        .current_dir(dir)
+    git_out(dir, args);
+}
+
+/// Run git as `git` does and return what it printed, without the newline
+/// at the end.
+pub fn git_out(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = git_command(dir, args).output().expect("run git");
+    assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).expect("utf-8 output").trim_end().to_owned()
+}
+
+/// A git command in `dir` without the owner's or the system's config, the
+/// repository of a hook that runs the tests, or commit signing.
+pub fn git_command(dir: &std::path::Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid"])
         .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .expect("run git");
-    assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        .args(args);
+    cmd
 }
 
 /// Write `.agents/vault.json` with these entries into a checkout.
@@ -544,4 +557,19 @@ pub fn fixture_secrets() -> ProjectSecrets {
 /// The fixture loaded for one project id.
 pub fn fixture(project_id: &str) -> BTreeMap<String, ProjectSecrets> {
     BTreeMap::from([(project_id.to_string(), fixture_secrets())])
+}
+
+/// What `--version` names after "sesam ": the version and, for a build
+/// from a git checkout, the commit it was built from, as in `0.2.0 (560649b)`.
+pub fn version_words() -> String {
+    let commit = env!("SESAM_COMMIT");
+    if commit.is_empty() {
+        return env!("CARGO_PKG_VERSION").to_owned();
+    }
+    let hash = commit.strip_suffix("-dirty").unwrap_or(commit);
+    assert!(
+        hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "not a short commit hash: {commit:?}"
+    );
+    format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
 }

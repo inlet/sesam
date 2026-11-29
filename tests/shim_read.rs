@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 use std::thread::sleep;
 use std::time::Duration;
-use support::{fixture, stderr, stdout, Sandbox, BLOB_REF, BLOB_VALUE, TOKEN_REF};
+use support::{fixture, stderr, stdout, version_words, Sandbox, BLOB_REF, BLOB_VALUE, TOKEN_REF};
 
 const AVAILABLE: &str = "Available: read, run, inject, item get --format json.";
 
@@ -263,7 +263,7 @@ fn other_commands_exit_64_and_name_what_is_available() {
 
     let version = op(&sb, &project, None, &["--version"]);
     assert_eq!(version.status.code(), Some(0));
-    assert!(stdout(&version).ends_with("(answering op for agents)\n"));
+    assert_eq!(stdout(&version), format!("sesam {} (answering op for agents)\n", version_words()));
 }
 
 #[test]

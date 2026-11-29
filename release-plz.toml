@@ -1,0 +1,50 @@
+# release-plz keeps a release pull request open on main with the next
+# version in Cargo.toml and Cargo.lock and the new part of CHANGELOG.md.
+# Merging it is the release: the tag vX.Y.Z and a GitHub Release.
+# https://release-plz.dev/docs/config
+
+[workspace]
+# sesam is not on crates.io: the last release is the newest tag vX.Y.Z, and
+# nothing is published to a registry.
+git_only = true
+git_tag_name = "v{{ version }}"
+git_release_name = "v{{ version }}"
+# Release only when the release pull request is merged, not on every push.
+release_always = false
+# Below 1.0 a feat raises the minor version, like a breaking change; a fix
+# the patch version. Cargo's rules keep the minor for breaking changes in
+# 0.x, but nothing depends on sesam as a library.
+features_always_increment_minor = true
+# The library target only serves the program and its tests; its public API
+# is not a promise, so cargo-semver-checks would only raise the version for
+# nothing.
+semver_check = false
+
+[changelog]
+header = """# Changelog
+
+What changed in each release of sesam. Below 1.0 a new feature or a breaking
+change raises the minor version, any other change the patch version.
+
+"""
+body = """
+## [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{{ commit.message }}
+{%- endfor %}
+{% endfor %}
+"""
+# The first parser that matches decides. The HTML comments order the groups
+# and are stripped from the headings. Commits of other types (test, ci,
+# style, chore, build, refactor) and merge commits stay out.
+commit_parsers = [
+  { message = '^[a-z]+(\([^)]*\))?!:', group = "<!-- 0 -->Breaking changes" },
+  { footer = '^BREAKING[ -]CHANGE', group = "<!-- 0 -->Breaking changes" },
+  { message = '^feat[(:]', group = "<!-- 1 -->Features" },
+  { message = '^fix[(:]', group = "<!-- 2 -->Fixes" },
+  { message = '^perf[(:]', group = "<!-- 3 -->Performance" },
+  { message = '^docs[(:]', group = "<!-- 4 -->Documentation" },
+  { message = '.*', skip = true },
+]

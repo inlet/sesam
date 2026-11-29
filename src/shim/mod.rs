@@ -249,7 +249,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     let args = without_global_flags(args);
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--version") | Some("-v") => {
-            println!("sesam {} (answering op for agents)", env!("CARGO_PKG_VERSION"));
+            println!("sesam {} (answering op for agents)", crate::version());
             0
         }
         Some("read") => read::read(&Context::from_env(), &args[1..]),
