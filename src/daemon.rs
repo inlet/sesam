@@ -371,14 +371,16 @@ const OPEN_DESCRIPTORS: &str = if cfg!(target_os = "linux") { "/proc/self/fd" } 
 /// can be a million or unlimited. Without the list nothing is closed.
 fn close_inherited_descriptors() {
     let Ok(entries) = std::fs::read_dir(OPEN_DESCRIPTORS) else { return };
+    // Read the whole list, which closes it, before closing anything: closing
+    // the listing's own descriptor while reading would end the list early.
     let open: Vec<libc::c_int> =
         entries.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect();
     for fd in open.into_iter().filter(|&fd| fd > 2) {
         // SAFETY: the forked child has one thread, as the parent had when it
         // forked, so nothing opens or uses a descriptor while these close.
-        // This process opened none before the fork and the listing's own was
-        // closed when the listing ended (closing that number again does
-        // nothing), so no descriptor is taken from code that still uses it.
+        // Neither sesam nor the Rust and C runtimes opened one before the
+        // fork, and the listing's own is closed already (closing that number
+        // again does nothing), so none is taken from code that still uses it.
         unsafe { libc::close(fd) };
     }
 }

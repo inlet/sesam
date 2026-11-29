@@ -610,9 +610,11 @@ fn the_background_process_does_not_keep_what_the_caller_left_open() {
     // redirection on a command is passed to that command, so the write end
     // comes along as descriptor 7, open without close-on-exec, as anything
     // a shell, editor or script leaves open would. This test process itself
-    // never holds it, so no other test's child can inherit it.
+    // never holds it, so no other test's child can inherit it. It first
+    // writes a word into the pipe, which shows that it ran.
     let caller = dir.join("sesam-leaving-7-open");
-    let wrapper = format!("#!/bin/sh\nexec '{}' \"$@\" 7>>'{}'\n", support::SESAM_BIN, fifo.display());
+    let fifo = fifo.display();
+    let wrapper = format!("#!/bin/sh\nprintf started >> '{fifo}'\nexec '{}' \"$@\" 7>>'{fifo}'\n", support::SESAM_BIN);
     support::write_program(&caller, &wrapper);
     let mut opts = sb.unlock_opts(&root, HOUR);
     opts.exe = caller;
@@ -622,9 +624,12 @@ fn the_background_process_does_not_keep_what_the_caller_left_open() {
     assert_eq!(code, 0, "{}", console.text());
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut written = Vec::new();
     loop {
-        match reader.read(&mut [0u8; 16]) {
+        let mut buffer = [0u8; 16];
+        match reader.read(&mut buffer) {
             Ok(0) => break,
+            Ok(n) => written.extend_from_slice(&buffer[..n]),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 assert!(
                     std::time::Instant::now() < deadline,
@@ -635,6 +640,11 @@ fn the_background_process_does_not_keep_what_the_caller_left_open() {
             other => panic!("unexpected read: {other:?}"),
         }
     }
+    assert_eq!(
+        String::from_utf8_lossy(&written),
+        "started",
+        "the background process was not started with the program that leaves 7 open"
+    );
     // The end-of-file came from closing it, not from a process that died.
     assert!(served(&sb, &root, TOKEN_REF));
 }
