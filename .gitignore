@@ -3,6 +3,4 @@
 # AI tooling: stays local, never goes to GitHub
 /docs/superpowers/
 .claude/
-CLAUDE.md
-AGENTS.md
 .codex/
