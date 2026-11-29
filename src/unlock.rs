@@ -245,8 +245,12 @@ pub fn run(paths: &Paths, opts: &UnlockOpts, console: &mut dyn Console) -> i32 {
     if wanted.is_empty() {
         // Nothing is approved any more. Whatever an earlier unlock still
         // holds must go too: the owner has just taken it away.
-        if client::request(paths, &Request::Status).is_ok() {
-            let _ = client::request(paths, &Request::Lock);
+        if !client::lock(paths) {
+            console.say(
+                "sesam: nothing to unlock, but the background process did not confirm the lock. \
+                 It may hold values until the unlock ends; run `sesam lock`, or end the `sesam daemon` process.",
+            );
+            return 70;
         }
         console.say("Nothing to unlock.");
         return 0;

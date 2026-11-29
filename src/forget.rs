@@ -2,7 +2,7 @@
 //! values leave the background process at once, the other projects stay
 //! unlocked, and the next `sesam unlock` asks for its entries again.
 
-use crate::client;
+use crate::client::{self, Reply};
 use crate::install::refuse_who;
 use crate::log::{self, Event};
 use crate::paths::Paths;
@@ -80,10 +80,11 @@ pub fn run(paths: &Paths, opts: &ForgetOpts, console: &mut dyn Console) -> i32 {
     }
 
     // The values in memory first: until they are gone, nothing is changed.
-    // A background process that answers a status request but not this one
-    // (one started by an older sesam) still holds them.
-    let running = matches!(client::request(paths, &Request::Status), Ok(Response::Status { .. }));
-    if running && client::request(paths, &Request::Forget { project: id.clone() }) != Ok(Response::Ok) {
+    // They are gone when the background process lets go of them, or when
+    // none runs. One that does not answer (one started by an older sesam
+    // hangs up on a Forget), or answers something else, may still hold them.
+    let reply = client::ask(paths, &Request::Forget { project: id.clone() });
+    if !matches!(reply, Reply::Answer(Response::Ok) | Reply::NothingRuns) {
         console.say(&format!(
             "sesam: the background process did not let go of {name}'s values. Nothing was changed; `sesam lock` wipes everything."
         ));

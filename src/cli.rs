@@ -1,6 +1,6 @@
 //! The `sesam` command: what the owner (and `sesam check`, an agent) runs.
 
-use crate::client;
+use crate::client::{self, Reply};
 use crate::daemon::{self, MAX_UNLOCK};
 use crate::handover;
 use crate::log::{self, Filter};
@@ -228,15 +228,25 @@ fn entries(count: usize) -> String {
 }
 
 fn status() -> i32 {
-    match client::request(&Paths::from_env(), &Request::Status) {
-        Ok(Response::Status { expires_at, projects, .. }) if expires_at > log::now() => {
+    match client::ask(&Paths::from_env(), &Request::Status) {
+        Reply::Answer(Response::Status { expires_at, projects, .. }) if expires_at > log::now() => {
             println!("Unlocked until {}", timefmt::clock(expires_at));
             let width = projects.iter().map(|project| project.name.chars().count()).max().unwrap_or(0) + 2;
             for project in projects {
                 println!("  {:<width$}{}", project.name, entries(project.entries));
             }
         }
-        _ => println!("Locked."),
+        Reply::Answer(Response::Status { .. }) | Reply::NothingRuns => println!("Locked."),
+        // The owner runs this to check that everything is closed. A
+        // background process that does not answer, or answers something
+        // else, may still hold values.
+        Reply::Answer(_) | Reply::NoAnswer => {
+            eprintln!(
+                "sesam: the background process did not confirm whether sesam is locked. \
+                 It may hold values until the unlock ends; run `sesam lock`, or end the `sesam daemon` process."
+            );
+            return 70;
+        }
     }
     0
 }
