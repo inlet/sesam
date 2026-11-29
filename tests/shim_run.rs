@@ -6,12 +6,12 @@ mod support;
 use sesam::log::{self, Event};
 use sesam::protocol::Request;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use support::{stderr, stdout, Build, Sandbox, NUL_REF, TOKEN_REF};
 
 const CONCEALED: &str = "<concealed by sesam>";
@@ -186,6 +186,219 @@ fn a_finished_command_with_a_background_child_can_still_be_terminated() {
 
     assert!(asked.elapsed() < Duration::from_secs(2), "still running {:?} after SIGTERM", asked.elapsed());
     assert_eq!(status.signal(), Some(libc::SIGTERM));
+}
+
+/// `op run` started in a process group of its own. Unless the test saw it
+/// end as it should, the whole group is killed when this is dropped, so a
+/// failing test leaves no command or `sleep` behind.
+struct Group {
+    child: Child,
+    done: bool,
+}
+
+impl Group {
+    /// Start it with SIGINT, SIGTERM and SIGHUP at their default action,
+    /// except those in `ignored`, so what runs the tests (`nohup`, a
+    /// background job) does not decide what the command gets.
+    fn spawn(mut cmd: Command, ignored: &[libc::c_int]) -> Group {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let ignored = ignored.to_vec();
+        // SAFETY: between fork and exec only signal(), which is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                    libc::signal(signal, if ignored.contains(&signal) { libc::SIG_IGN } else { libc::SIG_DFL });
+                }
+                Ok(())
+            });
+        }
+        Group { child: cmd.spawn().expect("start op run"), done: false }
+    }
+
+    /// Wait until the command prints `ready`: from then on it runs and has
+    /// set up what it does with a signal.
+    #[track_caller]
+    fn ready(&mut self, case: &str) {
+        let mut lines = BufReader::new(self.child.stdout.take().expect("stdout of op run")).lines();
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(Ok(line)) = lines.next() {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        match receive.recv_timeout(Duration::from_secs(10)) {
+            Ok(line) if line == "ready" => {}
+            other => self.fail(&format!("{case}: the command did not say ready (waited up to 10 s): {other:?}")),
+        }
+    }
+
+    /// Send a signal to `op run` itself, not to its group: only sesam can
+    /// pass it on to the command.
+    fn signal(&self, signal: libc::c_int) {
+        // SAFETY: sending a signal to our own child.
+        unsafe { libc::kill(self.child.id() as i32, signal) };
+    }
+
+    /// How `op run` ended, or None while it still runs after `limit`.
+    fn wait_for(&mut self, limit: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("wait for op run") {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn kill(&mut self) {
+        // SAFETY: signalling the process group that `spawn` made.
+        unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL) };
+        let _ = self.child.wait();
+        self.done = true;
+    }
+
+    /// Send the signal to `op run` and expect it to end with `code` within
+    /// 5 s: the command got that signal and its exit code was passed on.
+    #[track_caller]
+    fn ends_with(&mut self, case: &str, signal: libc::c_int, code: i32) {
+        self.signal(signal);
+        let Some(status) = self.wait_for(Duration::from_secs(5)) else {
+            self.fail(&format!("{case}: op run was still running 5 s after the signal"));
+        };
+        if status.code() != Some(code) {
+            self.fail(&format!("{case}: op run ended with {status}, not with the command's exit code {code}"));
+        }
+        self.done = true;
+    }
+
+    /// Kill everything in the group and fail the test, with what `op run`
+    /// wrote on stderr.
+    #[track_caller]
+    fn fail(&mut self, what: &str) -> ! {
+        self.kill();
+        let mut stderr = String::new();
+        if let Some(mut from) = self.child.stderr.take() {
+            let _ = from.read_to_string(&mut stderr);
+        }
+        panic!("{what}; stderr of op run: {stderr:?}");
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !self.done {
+            self.kill();
+        }
+    }
+}
+
+#[test]
+fn a_signal_reaches_a_command_that_is_still_running() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
+
+    // Each signal has an exit code of its own, so the code tells which one
+    // the command got. The trap also ends the `sleep`, which holds the
+    // output open, with TERM: a shell may start a background job with INT
+    // ignored.
+    let script = "sleep 30 & pid=$!\n\
+                  trap 'kill $pid; exit 41' INT\n\
+                  trap 'kill $pid; exit 42' TERM\n\
+                  trap 'kill $pid; exit 43' HUP\n\
+                  echo ready\n\
+                  wait\n";
+    let signals = [("SIGINT", libc::SIGINT, 41), ("SIGTERM", libc::SIGTERM, 42), ("SIGHUP", libc::SIGHUP, 43)];
+    for masking in [&["--env-file=.env"][..], &["--env-file=.env", "--no-masking"]] {
+        for (name, signal, code) in signals {
+            let case = format!("{name} with {masking:?}");
+            let mut args = masking.to_vec();
+            args.extend(["--", "sh", "-c", script]);
+            let mut run = Group::spawn(op_run(&sb, &project, &args), &[]);
+            run.ready(&case);
+            run.ends_with(&case, signal, code);
+        }
+    }
+}
+
+#[test]
+fn a_signal_ignored_when_op_run_starts_still_reaches_a_command_that_handles_it() {
+    // A program may set its own handler for a signal it was started with
+    // ignored, as Node, Go and perl programs do. Run directly, it gets that
+    // signal; under op run as well. A shell cannot do that, so perl here.
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
+
+    let script = "$SIG{INT} = sub { exit 41 }; $SIG{TERM} = sub { exit 42 }; $SIG{HUP} = sub { exit 43 };\n\
+                  $| = 1; print \"ready\\n\"; sleep 30;\n";
+    let signals = [("SIGINT", libc::SIGINT, 41), ("SIGTERM", libc::SIGTERM, 42), ("SIGHUP", libc::SIGHUP, 43)];
+    for masking in [&["--env-file=.env"][..], &["--env-file=.env", "--no-masking"]] {
+        for (name, signal, code) in signals {
+            let case = format!("{name} ignored, handled by the command, with {masking:?}");
+            let mut args = masking.to_vec();
+            args.extend(["--", "perl", "-e", script]);
+            let mut run = Group::spawn(op_run(&sb, &project, &args), &[signal]);
+            run.ready(&case);
+            run.ends_with(&case, signal, code);
+        }
+    }
+}
+
+#[test]
+fn a_signal_ignored_when_op_run_starts_stays_ignored() {
+    // As `nohup op run …` starts it, or `op run … &` in a script, which
+    // ignores SIGINT: a signal ignored there does not end the command when
+    // it runs directly, so it must not end it under op run either.
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
+
+    for masking in [&["--env-file=.env"][..], &["--env-file=.env", "--no-masking"]] {
+        for (name, signal) in [("SIGINT", libc::SIGINT), ("SIGTERM", libc::SIGTERM), ("SIGHUP", libc::SIGHUP)] {
+            let case = format!("{name} ignored, with {masking:?}");
+            let mut args = masking.to_vec();
+            args.extend(["--", "sh", "-c", "echo ready; exec sleep 30"]);
+            let mut run = Group::spawn(op_run(&sb, &project, &args), &[signal]);
+            run.ready(&case);
+
+            run.signal(signal);
+            // Nothing is to happen, so a fixed wait: a signal that is passed
+            // on ends the command in milliseconds.
+            if let Some(status) = run.wait_for(Duration::from_millis(500)) {
+                run.fail(&format!("{case}: op run ended with {status} on a signal it was started with ignored"));
+            }
+            // Dropping `run` ends the command.
+        }
+    }
+}
+
+#[test]
+fn a_signal_ignored_when_op_run_starts_stays_ignored_after_the_command_ends() {
+    let sb = Sandbox::new();
+    let project = sb.loaded_project("bleep");
+    write_env(&project, "TOKEN=op://Private/Cloudflare API/token\n");
+
+    // The command ends at once, but leaves a child holding its output, so
+    // op run keeps passing that on.
+    let case = "SIGHUP ignored, after the command ended";
+    let args = ["--env-file=.env", "--", "sh", "-c", "sleep 30 & echo ready"];
+    let mut run = Group::spawn(op_run(&sb, &project, &args), &[libc::SIGHUP]);
+    run.ready(case);
+    // Time for op run to see the command end, as in
+    // a_finished_command_with_a_background_child_can_still_be_terminated.
+    std::thread::sleep(Duration::from_millis(400));
+
+    run.signal(libc::SIGHUP);
+    if let Some(status) = run.wait_for(Duration::from_millis(500)) {
+        run.fail(&format!("{case}: op run ended with {status} on a signal it was started with ignored"));
+    }
 }
 
 #[test]

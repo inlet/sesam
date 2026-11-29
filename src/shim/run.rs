@@ -180,10 +180,33 @@ extern "C" fn forward(signal: libc::c_int) {
     }
 }
 
+/// Whether this process ignores the signal, as it does when it was started
+/// with the signal ignored (`nohup`, or `&` in a script for SIGINT).
+fn is_ignored(signal: libc::c_int) -> bool {
+    // SAFETY: an all-zero sigaction is a valid value to read into.
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: with no new action, sigaction only reads the current one.
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) };
+    read == 0 && current.sa_sigaction == libc::SIG_IGN
+}
+
+/// The signals passed on to the command.
+const FORWARDED: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+/// Pass the signal on to the command from now on.
+fn catch(signal: libc::c_int) {
+    // SAFETY: `forward` is a valid handler that only calls kill.
+    unsafe { libc::signal(signal, forward as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+}
+
 fn run_masked(mut command: Command, secrets: &[Secret], program: &OsStr) -> i32 {
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: `forward` is a valid handler that only calls kill.
-        unsafe { libc::signal(signal, forward as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    // A signal this process was started with ignored stays ignored until the
+    // command has started, so that the command inherits that, as it would
+    // when run directly. A caught signal is back at its default action in
+    // the command.
+    let ignored: Vec<libc::c_int> = FORWARDED.into_iter().filter(|&signal| is_ignored(signal)).collect();
+    for signal in FORWARDED.into_iter().filter(|signal| !ignored.contains(signal)) {
+        catch(signal);
     }
     let spawned = command.stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = match spawned {
@@ -191,6 +214,12 @@ fn run_masked(mut command: Command, secrets: &[Secret], program: &OsStr) -> i32 
         Err(error) => return could_not_start(program, &error),
     };
     CHILD.store(child.id() as i32, Ordering::Relaxed);
+    // From here the ignored signals are passed on as well: the command may
+    // have set a handler of its own for one, and decides what it does with
+    // it, as it would when the signal was sent to it directly.
+    for &signal in &ignored {
+        catch(signal);
+    }
 
     let values: Vec<&[u8]> = secrets.iter().map(Secret::bytes).collect();
     let pumps: Vec<JoinHandle<()>> = [
@@ -204,11 +233,12 @@ fn run_masked(mut command: Command, secrets: &[Secret], program: &OsStr) -> i32 
     let status = child.wait();
     CHILD.store(0, Ordering::Relaxed);
     // The command is gone, so there is nobody left to pass a signal on to.
-    // From here a signal ends this process as usual, also while a child the
-    // command left behind still holds the output open.
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: restoring the default action for a signal is always valid.
-        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    // From here a signal does what it did when this process started, also
+    // while a child the command left behind still holds the output open.
+    for signal in FORWARDED {
+        let action = if ignored.contains(&signal) { libc::SIG_IGN } else { libc::SIG_DFL };
+        // SAFETY: ignoring a signal or restoring its default action is always valid.
+        unsafe { libc::signal(signal, action) };
     }
     for pump in pumps {
         let _ = pump.join();
