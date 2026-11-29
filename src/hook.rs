@@ -60,11 +60,17 @@ pub fn session_start(paths: &Paths, input: &str, env_file: Option<&Path>) -> Str
     };
 
     // A project the owner has not seen yet is offered at the next unlock.
-    let mut store = Store::load(paths);
-    if !store.projects.contains_key(&project.id) {
-        store.remember(&project);
-        let _ = store.save(paths);
-    }
+    // A damaged file is never saved over; `sesam unlock` tells the owner.
+    let store = match Store::load(paths) {
+        Ok(mut store) => {
+            if !store.projects.contains_key(&project.id) {
+                store.remember(&project);
+                let _ = store.save(paths);
+            }
+            store
+        }
+        Err(_) => Store::default(),
+    };
 
     let name = &project.name;
     let state = match client::request(paths, &Request::Status) {

@@ -23,7 +23,7 @@ const FOUR_ENTRIES: &str = "op://Private/Cloudflare API/token, op://Private/Clou
 
 /// Record that the owner approved these entries for the project.
 fn approve(sb: &Sandbox, project: &Path, entries: &[&str]) {
-    let mut store = Store::load(&sb.paths());
+    let mut store = Store::load(&sb.paths()).unwrap();
     store.remember(&sesam::project::locate(project).unwrap());
     store.projects.get_mut(&sb.project_id(project)).unwrap().approved = entries.iter().map(|e| e.to_string()).collect();
     store.save(&sb.paths()).unwrap();
@@ -149,10 +149,10 @@ fn unknown_project_with_manifest_is_remembered() {
     let bare = sb.git_project("bare");
 
     lines(&sb, &bare);
-    assert!(Store::load(&sb.paths()).projects.is_empty(), "a project without a manifest was remembered");
+    assert!(Store::load(&sb.paths()).unwrap().projects.is_empty(), "a project without a manifest was remembered");
 
     lines(&sb, &project);
-    let store = Store::load(&sb.paths());
+    let store = Store::load(&sb.paths()).unwrap();
     let known = &store.projects[&sb.project_id(&project)];
     assert_eq!(known.name, "bleep");
     assert_eq!(known.root, project);
@@ -163,7 +163,7 @@ fn unknown_project_with_manifest_is_remembered() {
     store.projects.get_mut(&sb.project_id(&project)).unwrap().approved = vec![TOKEN_REF.to_string()];
     store.save(&sb.paths()).unwrap();
     lines(&sb, &project);
-    assert_eq!(Store::load(&sb.paths()).projects[&sb.project_id(&project)].approved, [TOKEN_REF]);
+    assert_eq!(Store::load(&sb.paths()).unwrap().projects[&sb.project_id(&project)].approved, [TOKEN_REF]);
 }
 
 #[test]
@@ -213,4 +213,19 @@ fn hook_answers_within_a_second_without_background_process() {
     assert_eq!(out.status.code(), Some(0));
     assert!(stdout(&out).starts_with("sesam: secrets for bleep are LOCKED.\n"));
     assert_eq!(fs::read_to_string(&env_file).unwrap(), "export SESAM_SESSION='abc-123'\n");
+}
+
+#[test]
+fn a_damaged_approvals_file_is_not_saved_over() {
+    let sb = Sandbox::new();
+    let project = sb.project_with_manifest("bleep");
+    let file = sb.paths().projects_file();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // A hand edit that was not finished.
+    fs::write(&file, "{\"projects\": {").unwrap();
+
+    let text = lines(&sb, &project);
+
+    assert_eq!(text[0], "sesam: secrets for bleep are LOCKED.");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"projects\": {");
 }

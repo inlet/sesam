@@ -30,7 +30,7 @@ fn project(sb: &Sandbox, name: &str) -> PathBuf {
 }
 
 fn approved(sb: &Sandbox, root: &Path) -> Vec<String> {
-    Store::load(&sb.paths()).projects.get(&sb.project_id(root)).map(|p| p.approved.clone()).unwrap_or_default()
+    Store::load(&sb.paths()).unwrap().projects.get(&sb.project_id(root)).map(|p| p.approved.clone()).unwrap_or_default()
 }
 
 fn served(sb: &Sandbox, root: &Path, reference: &str) -> bool {
@@ -472,4 +472,30 @@ fn a_large_log_is_set_aside_and_its_requests_still_count() {
     let events: Vec<String> =
         current.lines().map(|line| serde_json::from_str::<Event>(line).unwrap().event).collect();
     assert_eq!(events, ["approve", "approve", "unlock"]);
+}
+
+#[test]
+fn a_damaged_approvals_file_is_left_as_it_is() {
+    let sb = Sandbox::new();
+    sb.stub_usual_items();
+    let root = project(&sb, "bleep");
+    unlock(&sb, &root, &[true]);
+    // A hand edit that was not finished.
+    let file = sb.paths().projects_file();
+    let damaged = std::fs::read_to_string(&file).unwrap().replacen('}', "", 1);
+    std::fs::write(&file, &damaged).unwrap();
+    let op_calls = sb.stub_calls().len();
+
+    let (code, console) = unlock(&sb, &root, &[]);
+
+    assert_eq!(code, 70, "{}", console.text());
+    assert_eq!(console.lines.len(), 2, "{}", console.text());
+    let damaged_line = format!("sesam: {} is damaged: ", file.display());
+    assert!(console.lines[0].starts_with(&damaged_line), "{}", console.text());
+    assert_eq!(
+        console.lines[1],
+        "It holds what you approved and is left as it is. Repair it, or move it aside to approve everything again."
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+    assert_eq!(sb.stub_calls().len(), op_calls);
 }
