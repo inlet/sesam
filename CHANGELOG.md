@@ -3,6 +3,7 @@
 What changed in each release of sesam. Below 1.0 a new feature or a breaking
 change raises the minor version, any other change the patch version.
 
+
 ## [0.2.0](https://github.com/inlet/sesam/compare/v0.1.0...v0.2.0) - 2026-11-29
 
 ### Features
